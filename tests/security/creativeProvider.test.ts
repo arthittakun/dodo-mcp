@@ -129,6 +129,7 @@ describe('bounded creative media provider', () => {
   });
 
   it('bounds Vertex stream completion and rejects invalid tiers and locations before charging', async () => {
+    const lookup = vi.spyOn(dns, 'lookup').mockRejectedValue(new Error('Unexpected DNS lookup before rejecting unsupported options'));
     const vertex = { ...connection(VERTEX_BASE_URL), provider: 'vertex', protocol: 'vertex', vertexAuth: 'service-account', vertexProjectId: 'vertex-fixture', vertexLocation: 'global', allowPrivateNetwork: false } as const;
     const provider = new CreativeProvider(vertex, key, []);
     const input = { ...imageInput, model: 'gemini-nano-banana-3', quality: 'auto' as const, imageSize: '2K' as const };
@@ -143,6 +144,7 @@ describe('bounded creative media provider', () => {
     const regional = new CreativeProvider({ ...vertex, vertexLocation: 'us-central1' }, key, []);
     await expect(regional.generateImage(large, undefined, before)).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
     expect(before).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
 
     const part = { inlineData: { mimeType: 'image/png', data: png.toString('base64') } };
     const frame = { candidates: [{ content: { parts: [part] } }] };
@@ -157,7 +159,7 @@ describe('bounded creative media provider', () => {
       sent.push(JSON.parse((await body(req)).toString()));
       res.end(JSON.stringify(replies[sent.length - 1]));
     });
-    vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '8.8.8.8', family: 4 }] as never);
+    lookup.mockResolvedValue([{ address: '8.8.8.8', family: 4 }] as never);
     vi.spyOn(https, 'request').mockImplementation((...args) => {
       const [url, options, callback] = args as unknown as [URL, https.RequestOptions, (res: http.IncomingMessage) => void];
       return http.request(new URL(url.pathname, base), options, callback);
