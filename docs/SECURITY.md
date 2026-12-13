@@ -358,6 +358,14 @@ UI ไม่อ่าน key กลับและไม่เก็บใน br
 Private/LAN ต้อง opt-in; DNS ตรวจทุก address แล้ว pin, metadata/admin endpoint ถูกปฏิเสธ
 และ credentials ไม่ตาม redirect Known key echoes ถูกปฏิเสธก่อนบันทึก result/continuation
 
+สำหรับ Vertex AI เจ้าของอัปโหลด Service Account JSON ขนาดสูงสุด 32 KiB ผ่าน Local Config
+DODO อ่าน Project ID และเก็บข้อมูลที่ใช้ลงนามในที่เก็บข้อมูลรับรองที่เลือก หน้าเว็บแสดง
+Project ID, Location และสถานะการเชื่อมต่อ การขอ token ส่ง JWT ที่ลงนามให้ Google OAuth
+แล้วใช้ access token อายุสั้นกับ Vertex AI ของโปรเจกต์นั้นเท่านั้น คีย์ส่วนตัวอยู่บนเครื่อง
+ที่รัน DODO วิธีเก็บแบบ Env ใช้ Base64url ที่แปลงกลับได้ ผู้ที่อ่านไฟล์หรือสำเนาใน
+installation checkpoint ได้จึงเข้าถึงคีย์ได้ด้วย ควรปกป้องไฟล์ต้นฉบับและ checkpoint
+ด้วยสิทธิ์เดียวกับคลังข้อมูลรับรอง [วิธีตั้งค่า Vertex AI](AI_PROVIDERS.md#google-cloud-vertex-ai)
+
 Run history/continuation อยู่ใน private state แยก workspace/caller ไม่ export reasoning
 ให้ UI ไม่มี raw access/refresh token ใน delegation ก่อนแต่ละ model/tool action ตรวจ
 lease/grant/ACL/profile ใหม่; revoke หยุดขั้นถัดไปและ resume ไม่เปลี่ยน caller เป็น owner

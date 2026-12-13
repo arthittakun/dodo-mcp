@@ -1,5 +1,20 @@
 # DODO MCP — Test Report
 
+## 1.12.0 Google Cloud Vertex AI — 2026-12-13
+
+On Windows with Node v24.22.1, build, typecheck, lint and diff checks passed.
+The focused provider, credentials, media and browser suites passed 187 tests
+across 18 files. One POSIX file permissions test was skipped on Windows.
+Generated signing keys covered credential persistence across a restart,
+rotation, endpoint selection and automatic OAuth token renewal.
+
+For the live check, the owner uploaded a service account through Local Config
+using Session storage. The global Vertex AI endpoint accepted a token count.
+With no workspace selected, an MCP client used Auto to start one image job
+on `gemini-3.1-flash-image`. The job returned a 1024 × 1024 PNG. The client
+read the resource back in chunks and verified its SHA-256 digest.
+Express requests and regional routing used test fixtures.
+
 ## 1.11.2 Windows startup during state upgrades — 2026-11-25
 
 Build, typecheck, ESLint and diff checks passed. The targeted Windows run on

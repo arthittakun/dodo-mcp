@@ -75,7 +75,7 @@ describe('creative media owner configuration', () => {
 
   it('exposes official and editable custom image starting points without fixing the saved URL', async () => {
     expect(settings.state().mediaPresets).toEqual(CREATIVE_IMAGE_PRESETS);
-    expect(CREATIVE_IMAGE_PRESETS.map(p => p.id)).toEqual(['openai', 'gemini', 'custom']);
+    expect(CREATIVE_IMAGE_PRESETS.map(p => p.id)).toEqual(['openai', 'gemini', 'vertex', 'custom']);
     const custom = CREATIVE_IMAGE_PRESETS.find(p => p.id === 'custom')!;
     expect(custom).toMatchObject({ provider: 'custom', protocol: 'responses', baseUrl: '', imageModel: 'auto' });
     const c = await settings.saveConnection({ name: 'Independent image service', provider: 'custom', protocol: 'responses', baseUrl: 'https://image-fixture.example/proxy/v3' }, 'synthetic-first-key');
@@ -263,6 +263,13 @@ describe('creative media owner configuration', () => {
     expect(resolveAutoImageModel('gemini', [...ids].reverse())).toBe('gemini-nano-banana-2.1');
     expect(resolveAutoImageModel('gemini', ['models/gemini-3.1-flash-image'])).toBe('gemini-3.1-flash-image');
     expect(() => resolveAutoImageModel('gemini', ['gpt-image-2.5-flare', 'imagen-4.0-generate-001'])).toThrow(/choose a supported Model ID manually/);
+  });
+
+  it('prioritizes documented Vertex Express image models independently of Gemini Developer API models', () => {
+    const ids = ['models/gemini-3-pro-image', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-2.5-flash'];
+    expect(resolveAutoImageModel('vertex', ids)).toBe('gemini-3.1-flash-image');
+    expect(resolveAutoImageModel('vertex', ids.slice(0, 2))).toBe('gemini-3-pro-image');
+    expect(() => resolveAutoImageModel('vertex', ['gemini-nano-banana-2.1', 'gemini-2.5-flash'])).toThrow(/choose a supported Model ID manually/);
   });
 
   it('recognizes compatible image aliases and preserves their exact advertised request IDs', () => {

@@ -96,8 +96,9 @@ export function registerAIAdmin(app: Express, host: WorkspaceHost, info: LocalCo
   });
   route('post', '/api/ai/prune', req => { reviewed(req); return {removed:manager().ai.pruneHistory()}; });
   route('post', '/api/ai/connection', async req => {
-    reviewed(req); const body = z.object({ connection: z.unknown(), apiKey: z.string().max(4096).optional() }).strict().parse(req.body);
-    return manager().ai.settings.saveConnection(body.connection, body.apiKey);
+    reviewed(req);
+    const body = z.object({ connection: z.unknown(), apiKey: z.string().max(4096).optional(), serviceAccountJson: z.string().max(32 * 1024).optional() }).strict().parse(req.body);
+    return manager().ai.settings.saveConnection(body.connection, body.apiKey, body.serviceAccountJson);
   });
   route('post', '/api/ai/profile', req => { reviewed(req); return manager().ai.settings.saveProfile(req.body); });
   route('post', '/api/ai/permission', req => {

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Provider } from '../ai/contracts.js';
+import { VERTEX_BASE_URL, VERTEX_IMAGE_MODELS } from '../ai/vertex.js';
 import { DodoError } from '../../errors.js';
 
 /** Public defaults only. Private test endpoints and credentials never belong in this configuration. */
@@ -12,10 +13,11 @@ export const CREATIVE_MEDIA_DEFAULTS = {
   videoModel: '',
 } as const;
 
-/** Image protocol presets are editable starting points, not routing restrictions. */
+/** Public starting points for image connections. */
 export const CREATIVE_IMAGE_PRESETS = [
   { id: 'openai', name: 'OpenAI', provider: 'openai', protocol: 'responses', baseUrl: 'https://api.openai.com/v1', imageModel: 'auto' },
   { id: 'gemini', name: 'Google Gemini', provider: 'gemini', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', imageModel: 'auto' },
+  { id: 'vertex', name: 'Google Cloud Vertex AI', provider: 'vertex', protocol: 'vertex', baseUrl: VERTEX_BASE_URL, imageModel: 'auto' },
   { id: 'custom', name: 'OpenAI-compatible / Custom', provider: 'custom', protocol: 'responses', baseUrl: '', imageModel: 'auto' },
 ] as const;
 
@@ -26,17 +28,18 @@ const COMPATIBLE_IMAGE_MODELS = [
   ...GEMINI_IMAGE_MODELS, 'gemini-3.0-pro-image',
 ] as const;
 
-/** Select one known image model advertised by this connection. Never guess a
- * text model or retry an image POST with a different model after spending.
- */
+const IMAGE_PROTOCOLS: readonly Provider['protocol'][] = ['responses', 'chat-completions', 'gemini', 'vertex'];
+
+/** Pick one recognized image model from discovery, without retrying paid requests. */
 export function resolveAutoImageModel(protocol: Provider['protocol'], ids: readonly string[]): string {
-  if (!['responses', 'chat-completions', 'gemini'].includes(protocol)) throw new DodoError('NOT_SUPPORTED', 'Auto image selection requires a supported image protocol; select an image connection first');
-  const preferences: readonly string[] = protocol === 'gemini' ? GEMINI_IMAGE_MODELS : COMPATIBLE_IMAGE_MODELS;
-  const candidates = [...new Set(ids.map(id => protocol === 'gemini' ? id.replace(/^models\//, '') : id))]
+  if (!IMAGE_PROTOCOLS.includes(protocol)) throw new DodoError('NOT_SUPPORTED', 'Auto image selection requires a supported image protocol; select an image connection first');
+  const preferences: readonly string[] = protocol === 'vertex' ? VERTEX_IMAGE_MODELS : protocol === 'gemini' ? GEMINI_IMAGE_MODELS : COMPATIBLE_IMAGE_MODELS;
+  const nativeGoogle = protocol === 'gemini' || protocol === 'vertex';
+  const candidates = [...new Set(ids.map(id => nativeGoogle ? id.replace(/^models\//, '') : id))]
     .filter(id => /^[a-zA-Z0-9_./:-]{1,200}$/.test(id)).sort();
   let selected: string | undefined, selectedRank = Number.POSITIVE_INFINITY;
   for (const id of candidates) {
-    const canonical = protocol === 'gemini' ? id.toLowerCase() : id.toLowerCase().replace(/^(?:openai|google)\//, '');
+    const canonical = nativeGoogle ? id.toLowerCase() : id.toLowerCase().replace(/^(?:openai|google)\//, '');
     const rank = preferences.indexOf(canonical);
     if (rank >= 0 && rank < selectedRank) { selected = id; selectedRank = rank; }
   }
@@ -79,7 +82,7 @@ export const CreativeSettingsPatchInput = z.object({
 export type CreativeSettings = z.infer<typeof CreativeSettingsInput> & { revision: number };
 
 export function isCreativeConnection(connection: Provider): boolean {
-  return connection.enabled && ['responses', 'chat-completions', 'gemini'].includes(connection.protocol);
+  return connection.enabled && IMAGE_PROTOCOLS.includes(connection.protocol);
 }
 
 /** The official Videos API is retired; changing a display label cannot make it available. */

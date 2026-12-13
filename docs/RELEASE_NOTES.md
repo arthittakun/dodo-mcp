@@ -1,5 +1,11 @@
 # DODO MCP — Release Notes
 
+## 1.12.0 — Google Cloud Vertex AI
+
+- Connect Agent Profiles and Creative Media to Vertex AI with an Express API key or a Service Account JSON upload in Local Config.
+- Read the Google Cloud project ID from the file, select a location and renew short-lived OAuth access tokens automatically.
+- Generate images and edit reference images with Gemini. Auto uses the built-in image catalog, and the connection check uses `countTokens` separately from generation. See the [release details](RELEASE_1.12.0.md) and [setup guide](AI_PROVIDERS.md#google-cloud-vertex-ai).
+
 ## 1.11.2 — Windows startup during state upgrades
 
 - Open and checkpoint installation state before creating the new runtime lease. Both steps use the same installation lock.

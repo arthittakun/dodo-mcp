@@ -1,8 +1,10 @@
 import http from 'node:http';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { launch } from '../helpers/testServer.js';
 import { CREATIVE_IMAGE_PRESETS, CREATIVE_MEDIA_DEFAULTS } from '../../src/services/multimodal/creativeSettings.js';
 import { ProjectRegistry } from '../../src/projects/registry.js';
+import * as network from '../../src/services/ai/network.js';
+import { VERTEX_BASE_URL } from '../../src/services/ai/vertex.js';
 
 describe('owner-only creative media settings API', () => {
   it('requires owner authentication and reviewed settings while ignoring legacy project gates without any model call', async () => {
@@ -112,4 +114,37 @@ describe('owner-only creative media settings API', () => {
     } finally { await ctx.cleanup(); await new Promise<void>(resolve=>{provider.close(()=>resolve());provider.closeAllConnections();}); }
   });
 
+  it('lists the public Vertex Express catalog separately from checking its API key', async () => {
+    const ctx = await launch({ trust: 'trusted', configPort: 0 });
+    const request = vi.spyOn(network, 'providerRequest').mockRejectedValue(new Error('unexpected provider request'));
+    try {
+      const url = new URL(ctx.configUrl!);
+      const headers = { authorization: `Bearer ${url.hash.slice(1)}`, 'content-type': 'application/json', 'x-dodo-workspace': ctx.server.workspaceId, 'x-dodo-epoch': ctx.server.epoch };
+      const post = (route: string, body: unknown) => fetch(`${url.origin}/api/ai/${route}`, { method: 'POST', headers, body: JSON.stringify(body) });
+      const connection = { name: 'Vertex Express fixture', provider: 'vertex', protocol: 'vertex', baseUrl: VERTEX_BASE_URL };
+      const added = await post('connection', { connection });
+      expect(added.status).toBe(200);
+      const { data: { id } } = await added.json() as { data: { id: string } };
+      const page = await post('models/page', { connectionId: id });
+      const { data: catalog } = await page.json() as { data: { source: string; pages: number; models: Array<{ id: string }> } };
+      expect(catalog).toMatchObject({ source: 'catalog', pages: 0 });
+      expect(catalog.models).toContainEqual({ id: 'gemini-3.1-flash-image', mediaHint: 'image' });
+      expect(catalog.models).toContainEqual({ id: 'gemini-3-pro-image', mediaHint: 'image' });
+      expect((await post('media/check', { connectionId: id })).status).toBe(401);
+      expect(request).not.toHaveBeenCalled();
+
+      const key = 'synthetic-vertex-settings-key';
+      expect((await post('connection', { connection: { ...connection, id, baseUrl: 'https://fixture.example/v1' }, apiKey: key })).status).toBe(403);
+      expect((await post('connection', { connection: { ...connection, id }, apiKey: key })).status).toBe(200);
+      request.mockResolvedValueOnce({ status: 200, text: '{"totalTokens":4}' });
+      const checked = await post('media/check', { connectionId: id });
+      expect(checked.status).toBe(200);
+      expect(await checked.json()).toMatchObject({ data: { source: 'catalog', credentialPresent: true, providerPages: 0, inferenceTested: false, billingVerified: false } });
+      expect(request.mock.calls[0]?.slice(0, 4)).toEqual([expect.objectContaining(connection), 'publishers/google/models/gemini-3.1-flash-image:countTokens', key, { contents: [{ role: 'user', parts: [{ text: 'DODO connection check' }] }] }]);
+
+      request.mockResolvedValueOnce({ status: 400, text: '{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}' });
+      expect((await post('media/check', { connectionId: id })).status).toBe(401);
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally { request.mockRestore(); await ctx.cleanup(); }
+  });
 });

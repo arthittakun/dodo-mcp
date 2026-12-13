@@ -5,6 +5,8 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { DodoError } from '../../errors.js';
 import type { Provider } from './contracts.js';
+import { VERTEX_BASE_URL, vertexProjectEndpoint } from './vertex.js';
+import { isVertexCredential } from './vertexServiceAccount.js';
 const canceledRequest = () => new DodoError('CONFLICT', 'provider connection failed or canceled; outcome uncertain, not retried');
 /** Bound waits that do not natively support AbortSignal, without abandoning their rejection handler. */
 export function waitForProvider<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -19,10 +21,26 @@ export function waitForProvider<T>(pending: Promise<T>, signal?: AbortSignal): P
 export function validateEndpoint(connection: Provider, adminPorts: number[]): URL {
   const u = new URL(connection.baseUrl);
   if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw new DodoError('INVALID_INPUT', 'provider URL must be an HTTP(S) base URL without credentials, query or fragment');
+  if (connection.protocol === 'vertex' && (u.href.replace(/\/$/, '') !== VERTEX_BASE_URL || connection.allowPrivateNetwork)) {
+    throw new DodoError('FORBIDDEN', 'Vertex AI requires the official Google Cloud API base and a public connection');
+  }
   if (/(?:^|\/)(?:models(?:\/[^/]+)?|responses|messages|interactions(?:\/[^/]+)?|chat\/completions|chat|tags|show|images(?:\/(?:generations|edits))?|videos(?:\/[^/]+(?:\/content)?)?)\/?$/.test(u.pathname)) throw new DodoError('INVALID_INPUT', 'provider URL must stop at the API base (for example /v1 or /v1beta); remove endpoint paths such as /models, /images/generations, /interactions or /chat/completions');
   if (u.protocol === 'http:' && !connection.allowPrivateNetwork) throw new DodoError('FORBIDDEN', 'HTTP requires explicit private endpoint permission');
   if (adminPorts.includes(Number(u.port || (u.protocol === 'https:' ? 443 : 80)))) throw new DodoError('FORBIDDEN', 'DODO control and MCP ports cannot be AI endpoints');
+  if (connection.vertexAuth === 'service-account') {
+    if (connection.protocol !== 'vertex') throw new DodoError('INVALID_INPUT', 'Service Account authentication requires Vertex AI');
+    return vertexProjectEndpoint(connection);
+  }
+  if (connection.vertexProjectId !== undefined || connection.vertexLocation !== undefined) throw new DodoError('INVALID_INPUT', 'project and location require Vertex AI Service Account authentication');
   return u;
+}
+
+export function providerAuthHeaders(connection: Provider, key: string): Record<string, string> {
+  if (!key) return {};
+  if (isVertexCredential(key)) throw new DodoError('AUTH_REQUIRED', 'Vertex AI requires a short-lived OAuth token');
+  if (connection.protocol === 'anthropic') return { 'x-api-key': key };
+  if (connection.protocol === 'gemini' || (connection.protocol === 'vertex' && !connection.vertexAuth)) return { 'x-goog-api-key': key };
+  return { authorization: `Bearer ${key}` };
 }
 /** Resolve once, validate every address, then pin the selected address on the actual socket. */
 export async function providerRequest(connection: Provider, suffix: string, key: string, body: unknown | undefined,
@@ -44,12 +62,7 @@ export async function providerRequest(connection: Provider, suffix: string, key:
   const chosen = addresses.find(entry => entry.family === 4) ?? addresses[0]!;
   const url = new URL(base.toString().replace(/\/$/, '') + '/' + suffix.replace(/^\//, ''));
   const payload = body === undefined ? undefined : JSON.stringify(body);
-  const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
-  if (key) {
-    if (connection.protocol === 'anthropic') headers['x-api-key'] = key;
-    else if (connection.protocol === 'gemini') headers['x-goog-api-key'] = key;
-    else headers.authorization = `Bearer ${key}`;
-  }
+  const headers: Record<string, string> = { 'content-type': 'application/json', accept: connection.protocol === 'vertex' ? 'application/json' : 'application/json, text/event-stream', ...providerAuthHeaders(connection, key) };
   if (connection.protocol === 'anthropic') headers['anthropic-version'] = '2023-06-01';
   if (signal?.aborted) throw canceledRequest();
   beforeSend?.();

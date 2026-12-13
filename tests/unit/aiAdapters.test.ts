@@ -6,8 +6,8 @@ import { MutationQueue } from '../../src/security/mutationQueue.js';
 const provider=(protocol:'responses'|'chat-completions'|'anthropic'|'gemini'|'ollama')=>({...ProviderInput.parse({name:'fixture',provider:'custom',protocol,baseUrl:'https://example.com/v1'}),id:'ai_fixture01'});
 const profile={...ProfileInput.parse({name:'Test',connectionId:'ai_fixture01',model:'model'}),id:'profile_fixture01'};
 describe('AI protocol and concurrency contracts',()=>{
-  it('has all seven presets, explicit protocols and stateless model bodies',()=>{
-    expect(PRESETS.map(p=>p.provider)).toEqual(['openai','gemini','claude','minimax','glm','kimi','ollama']);
+  it('has the provider presets, explicit protocols and stateless model bodies',()=>{
+    expect(PRESETS.map(p=>p.provider)).toEqual(['openai','gemini','vertex','claude','minimax','glm','kimi','ollama']);
     for(const protocol of ['responses','gemini'] as const)expect(requestBody(provider(protocol),profile,{task:'test',instructions:'test',turns:[],tools:[]}).body.store).toBe(false);
   });
   it('preserves Anthropic opaque thinking/signatures and assembles split tool JSON',()=>{

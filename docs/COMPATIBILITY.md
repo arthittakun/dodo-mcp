@@ -104,15 +104,16 @@ Windows manual acceptance ยังคง `MANUAL_NOT_RUN` จนกว่าจ
 
 ## AI Providers / Multi-project
 
-Full เพิ่ม `subagent_spawn/status/result/control` เป็น 125 tools Compact ยังคง 19 และ
-Hybrid 49 โดยใช้ assist gateways เดิม Full/Compact รองรับ optional `targetProjectId`
+Full มี 185 tools หรือ 181 เมื่อซ่อน sub-agent tools ทั้งสี่ตามค่าเริ่มต้น Compact มี 20 และ
+Hybrid มี 49 โดยใช้ assist gateways เดิม Full/Compact รองรับ optional `targetProjectId`
 STDIO default ยัง Full; HTTP default ยัง Compact Refresh/recreate MCP app ตาม client
 เพื่อรับ schema ใหม่ รัน `project_overview` ใหม่ก่อนใช้ epoch หลัง restart
 
-Protocol fixtures ครอบคลุม Responses, Gemini Interactions, Anthropic, Chat Completions
-และ Ollama Native ทั้งเจ็ด presets ซึ่งไม่เท่ากับ live API/model compatibility ของแต่ละ
-account Session credentials ใช้ได้โดยไม่ต้อง Keychain; persistent Keychain ตรวจบน macOS
-Linux Docker และ live providers ต้องดูผลแยกใน TEST_REPORT ไม่ใช้ผล macOS แทน
+AI Providers มีแปด presets รองรับ Responses, Gemini Interactions, Vertex AI GenerateContent,
+Anthropic, Chat Completions และ Ollama Native บัญชี Vertex AI เลือกใช้ Express API key
+หรือ Service Account JSON ได้ทั้งงาน Agent และ Creative Media สิทธิ์โมเดลขึ้นอยู่กับบัญชี
+และ Location ที่เลือก ดู [วิธีตั้งค่า](AI_PROVIDERS.md#google-cloud-vertex-ai) และ
+[ขอบเขตการทดสอบรายแพลตฟอร์ม](TEST_REPORT.md)
 
 ## 1.3.2 validation scope
 

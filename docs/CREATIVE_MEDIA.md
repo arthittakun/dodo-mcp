@@ -1,28 +1,28 @@
 # Creative Media
 
-DODO รองรับสร้างภาพ ครอป/แบ่งภาพเป็นตาราง และลบพื้นหลังจากแชตโดยไม่ต้องสร้างหรือเลือกโปรเจกต์ ตั้งค่าได้ทั้ง OpenAI ทางการ, Google Gemini ทางการ และบริการภายนอกที่ใช้รูปแบบ API ที่รองรับ OpenAI เป็นค่าเริ่มต้นที่แก้ไขได้ เจ้าของกรอกชื่อ provider, API Base URL, คีย์ และโมเดลใน Local Config ได้โดยตรงแล้ว AI เรียกสร้างภาพได้ทันที ส่วนวิดีโอมี adapter สำหรับปลายทางที่รองรับ create/status/content/edit/extend แบบเข้ากันได้ และเริ่มปิดไว้ เครื่องมือ MCP ไม่รับ URL, key หรือ remote task ID แต่ AI ระบุ `model` สำหรับสร้างภาพ ลบพื้นหลัง และสร้างวิดีโอในแต่ละคำขอได้ งานครอปทำในเครื่องโดยไม่เรียกโมเดล
+DODO รองรับสร้างและแก้ภาพ ครอป/แบ่งภาพเป็นตาราง และลบพื้นหลังจากแชตโดยไม่ต้องสร้างหรือเลือกโปรเจกต์ เลือก OpenAI, Google Gemini, Google Cloud Vertex AI หรือบริการภายนอกตาม API ที่รองรับ OpenAI เป็นค่าเริ่มต้น เจ้าของตั้งค่า connection และโมเดลใน Local Config ส่วน AI ระบุ `model` ในแต่ละคำขอได้ งานครอปทำในเครื่องโดยไม่เรียกโมเดล งานลบพื้นหลังและวิดีโอต้องเลือก provider ที่รองรับ และวิดีโอปิดไว้เป็นค่าเริ่มต้น
 
 ตรวจเอกสารทางการเมื่อ 17 พฤศจิกายน 2026: OpenAI ระบุว่า Sora 2 และ Videos API ปิดบริการเมื่อ 24 กันยายน 2026 และไม่มี API ทดแทนตรงตัว จึงไม่ตั้ง `sora-2` เป็นค่าเริ่มต้นหรือส่งวิดีโอไปที่ OpenAI โดยอัตโนมัติ ดู [ประกาศยุติบริการ](https://developers.openai.com/api/docs/deprecations#2026-03-24-sora-2-video-generation-models-and-videos-api) และ [คู่มือวิดีโอที่เก็บไว้เป็นประวัติ](https://developers.openai.com/api/docs/guides/video-generation)
 
 ## ตั้งค่า
 
 1. เปิด Local Config แล้วไปที่ **Providers & Profiles → Creative Media**
-2. เปิด **เพิ่ม / แก้ไข Provider สำหรับสร้างภาพ** เลือก preset OpenAI, Google Gemini หรือ Custom แล้วกรอกชื่อ connection, รูปแบบ API, API Base URL และคีย์ เลือก **Env ถาวรในเครื่องที่รัน DODO** เพื่อเก็บคีย์ข้ามรีสตาร์ต หรือเลือก Session/Keychain ตามที่เซิร์ฟเวอร์รองรับ รุ่นใหม่ตั้งโมเดลเป็น **Auto** จึงบันทึก Custom ด้วย URL/key ได้โดยยังไม่ต้องรู้ Model ID ทุก preset แก้ไขได้และไม่บังคับ hostname ของงานภาพ
+2. เปิด **เพิ่ม / แก้ไข Provider สำหรับสร้างภาพ** เลือก preset และกรอกข้อมูลรับรอง หากใช้ **Google Cloud Vertex AI** ให้เลือก Express API Key หรือ **Service Account JSON** แล้วอัปโหลดไฟล์ผ่านฟอร์มนี้ ระบบอ่าน Project ID จากไฟล์และตั้ง Location เป็น `global` ให้ สำหรับ Custom ให้ระบุ Base URL และรูปแบบ API ของปลายทาง เลือก **Env ถาวรในเครื่องที่รัน DODO** เพื่อเก็บข้อมูลรับรองข้ามรีสตาร์ต หรือเลือก Session/Keychain ตามที่เซิร์ฟเวอร์รองรับ [วิธีเชื่อมต่อ Vertex AI](AI_PROVIDERS.md#google-cloud-vertex-ai)
 3. กด **บันทึก Provider สำหรับภาพ** ระบบเลือก connection และบันทึกโมเดลให้พร้อมใช้งานจากแชต ไม่ต้องเลือกโปรเจกต์หรือเปิดอนุญาตงานภาพเพิ่มเติม หน้าเว็บโหลดและแสดงรายชื่อโมเดลให้อัตโนมัติเมื่อมี connection ที่เลือก หลังเปิดหน้า เปลี่ยน connection หรือบันทึกค่าการเชื่อมต่อ เลือก Auto, โมเดลในรายการ หรือพิมพ์ Model ID เองได้ หากโหลดไม่สำเร็จยังกรอกเองได้โดยไม่บล็อกฟอร์ม และใช้ **โหลดโมเดลสำหรับภาพ** เพื่อโหลดใหม่ การมีชื่อในรายการไม่รับรองว่าโมเดลนั้นสร้างภาพได้
 4. ในแชตที่เชื่อม DODO MCP สั่ง AI เช่น **สร้างภาพแมวใส่ชุดนักบินอวกาศ อัตราส่วน 1:1** ได้เลย หากเปลี่ยน connection หรือโมเดลในฟอร์มหลักให้กด **บันทึก Creative Media** ก่อนเรียกงานใหม่
 5. สำหรับวิดีโอ ให้เลือก connection ที่ตรวจแล้วว่ารองรับ video API เปิด `videoEnabled` และกรอก `videoModel` เอง ค่าเริ่มต้นคือปิดและโมเดลว่าง การเชื่อมต่อ OpenAI ทางการเปิดวิดีโอไม่ได้
 
-การสร้างภาพต้องมี connection ที่เปิดใช้และคีย์ที่ใช้งานได้ ส่วน client ต้องเชื่อมต่อ DODO พร้อม OAuth scope ของ operation นั้น งานภาพไม่ใช้รายการโปรเจกต์ที่อนุญาต สวิตช์เปิดงานภาพ หรือสวิตช์อนุญาตอัปโหลดภาพเดิม การลบพื้นหลังและงานที่ใช้ภาพอ้างอิงส่งเฉพาะภาพที่ AI ระบุในคำขอ การตั้งค่าหรือโหลดรายชื่อโมเดลไม่สร้างภาพและไม่ถือเป็นการตรวจรับ inference การโหลดรายชื่อเป็นคำขอ API แบบอ่านแยกต่างหาก งานสร้างสื่ออาจมีค่าใช้จ่ายและขึ้นกับสิทธิ์โมเดลของบัญชี Connection ที่สร้างจาก Creative Media ใช้ credential store เดียวกับ AI Providers และไม่ต้องสร้าง Agent Profile
+การสร้างภาพต้องมี connection ที่เปิดใช้และข้อมูลรับรองที่ใช้งานได้ ส่วน client ต้องเชื่อมต่อ DODO พร้อม OAuth scope ของ operation นั้น งานภาพไม่ใช้รายการโปรเจกต์ที่อนุญาต สวิตช์เปิดงานภาพ หรือสวิตช์อนุญาตอัปโหลดภาพเดิม การลบพื้นหลังและงานที่ใช้ภาพอ้างอิงส่งเฉพาะภาพที่ AI ระบุในคำขอ การตั้งค่าหรือดูรายชื่อโมเดลไม่สร้างภาพ งานสร้างสื่ออาจมีค่าใช้จ่ายและขึ้นกับสิทธิ์โมเดลของบัญชี Connection ที่สร้างจาก Creative Media ใช้ credential store เดียวกับ AI Providers และไม่ต้องสร้าง Agent Profile
 
 บันทึก provider ที่ปิดใช้งานไว้เป็นฉบับร่างได้ โดยไม่เปลี่ยน connection สำหรับงานสื่อที่เลือกอยู่ ต้องเปิด connection ก่อนเลือกใช้งาน หากต้องการปิด connection ที่ใช้งานอยู่ ให้เลือก connection อื่นหรือยกเลิกการเลือกแล้วบันทึก Creative Media ก่อน
 
 ตั้งแต่ 1.8.0 การเรียกแบบ global ใช้ได้กับ client ที่ยืนยันตัวตนระดับ installation และมี OAuth scopes ตรงกับ operation รวม managed mode โดยไม่ตรวจรายการ client ของโปรเจกต์หรือขอ project trust approval การเปลี่ยนนี้มีผลกับ provider ที่เลือกไว้ก่อนอัปเกรดด้วย legacy login ที่ผูก root ต้อง reconnect ส่วน delegated agent ที่ถูกจำกัดโปรเจกต์ใช้ global ไม่ได้ ฟิลด์เดิม `enabled`, `allowImageUpload`, `projectIds` ยังรับเพื่อความเข้ากันได้ แต่ไม่ใช้จำกัดงานภาพอีก: ค่าที่อ่าน/บันทึกจะเป็น `enabled` ตามการเลือก connection, `allowImageUpload:true`, `projectIds:[]` ผลงานยังแยกตามผู้เรียกเดิม
 
-ตั้งแต่ 1.9.0 **Auto — ให้ AI เลือกโมเดลตามงาน** เป็นค่าเริ่มต้นของ config/preset ใหม่ AI เรียก `creative_models` เพื่ออ่านค่าเริ่มต้นและรายชื่อจาก API แล้วเลือกโมเดลที่เหมาะกับคำขอโดยส่ง `model` ใน `image_generate`, `image_remove_background` หรือ `video_generate` การเลือกนี้ไม่เปลี่ยนค่าตั้ง หากผู้ใช้ระบุโมเดลให้ใช้ ID นั้น และหากตั้งค่าเริ่มต้นแบบเจาะจงไว้ AI ใช้ค่านั้นเมื่อไม่มีคำสั่งเลือกอย่างอื่น รายชื่อเป็นข้อมูลจาก provider; `mediaHint` เป็นเพียงคำใบ้จากชื่อ ไม่ใช่ผลทดสอบความสามารถ ราคา ความเร็ว หรือคุณภาพ
+**Auto — ให้ AI เลือกโมเดลตามงาน** เป็นค่าเริ่มต้นของ config/preset ใหม่ AI เรียก `creative_models` เพื่ออ่านค่าตั้งและรายชื่อโมเดล แล้วส่ง Model ID ที่เหมาะกับงานในช่อง `model` ของคำขอ หากผู้ใช้ระบุโมเดล ให้ใช้ ID นั้น ส่วนค่าเริ่มต้นแบบเจาะจงจะใช้เมื่อไม่มีคำสั่งเลือกอย่างอื่น `mediaHint` มาจากชื่อโมเดล รายการ Vertex AI ทั้งสองวิธีเชื่อมต่อมาจาก DODO และระบุ `source: "catalog"` ส่วน connection อื่นโหลดรายการจาก provider เมื่อรองรับ
 
 `creative_models` ใช้ `query`, `limit`, `cursor` เพื่อค้นและอ่านหน้าถัดไปได้ คืนเฉพาะข้อมูลโมเดล ไม่มี API URL หรือคีย์ หากปลายทางไม่รองรับ model-list ยังส่ง ID ที่ทราบเองได้และไม่บังคับให้ ID อยู่ในรายการ hardcoded สำหรับ Gemini native ระบบตัด `models/` นำหน้า ID ก่อนเรียก API
 
-หาก client ไม่ส่ง `model` หรือส่ง `auto` DODO ยังใช้โมเดลเริ่มต้นที่บันทึกไว้ และเมื่อค่านั้นเป็น Auto จะเลือก image model ที่รู้จักจากรายชื่อ API ตามลำดับสำรองเดิม นี่เป็นการรองรับ client ที่ไม่เลือกโมเดลเอง หากไม่มีตัวเลือกที่รู้จักให้ส่ง Model ID เอง ไม่ส่งคำว่า `auto` ไปยัง provider ผล `creative_job.model` แสดงโมเดลที่ใช้จริง หากเกิดข้อผิดพลาดระบบไม่สลับโมเดลแล้วส่งงานเสียเงินซ้ำ
+หาก client ไม่ส่ง `model` หรือส่ง `auto` DODO จะใช้โมเดลเริ่มต้นที่บันทึกไว้ เมื่อค่าที่บันทึกคือ Auto ระบบเลือกโมเดลภาพที่รู้จักจากรายการของ connection โดย Vertex AI เลือก `gemini-3.1-flash-image` เป็นอันดับแรก หากไม่มีตัวเลือกที่รู้จักให้ส่ง Model ID เอง ผล `creative_job.model` แสดงโมเดลที่ใช้จริง หากเกิดข้อผิดพลาดระบบจะคงผลคำขอเดิมเพื่อป้องกันการส่งงานเสียเงินซ้ำ
 
 เลือก connection แล้วกด **แก้ไข connection ที่เลือก** เพื่อเปลี่ยนชื่อ, URL, protocol, model หรือวิธีเก็บคีย์ ช่องคีย์ไม่เติมค่ากลับจาก server เว้นว่างได้เมื่อคง URL/protocol/storage/ชื่อตัวแปร Env เดิม หากเปลี่ยนค่าใดค่าหนึ่งต้องกรอกคีย์ใหม่ก่อนบันทึก ระบบไม่ส่งคีย์เดิมต่อไปยัง endpoint ใหม่
 
@@ -42,18 +42,23 @@ Session key อยู่ในหน่วยความจำและต้�
 |---|---|---|
 | OpenAI / OpenAI-compatible Images | `https://api.openai.com/v1` · Auto | `POST /images/generations`, multipart `POST /images/edits`; Bearer key |
 | Google Gemini / Gemini Interactions | `https://generativelanguage.googleapis.com/v1beta` · Auto | `POST /interactions`; `x-goog-api-key`, inline PNG |
+| Google Cloud Vertex AI (Express) | `https://aiplatform.googleapis.com/v1` · Auto | `POST /publishers/google/models/{model}:generateContent` พร้อม Express API key และผลภาพแบบ inline |
+| Google Cloud Vertex AI (Service Account JSON) | Location `global` · Auto | `POST /v1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent` พร้อม OAuth access token และผลภาพแบบ inline |
 | Custom / API ภายนอก | เจ้าของกรอก URL · Auto หรือ Model ID เอง | เลือกรูปแบบ OpenAI-compatible Images หรือ Gemini Interactions ให้ตรงกับปลายทาง |
 
 เลือกรูปแบบตาม API ที่บริการนั้นรับจริง ไม่เดาจากชื่อ provider หรือชื่อโมเดล ตัวอย่างเช่น gateway ที่ให้โมเดล Gemini ผ่าน `/images/generations` ต้องเลือก OpenAI-compatible Images ส่วน Gemini native ใช้ Interactions โหลดรายชื่อ Gemini แล้วระบบตัด `models/` ออกจากชื่อ resource เพื่อใช้เป็น Model ID AI เลือก ID ที่เหมาะกับงานจากรายชื่อจริงได้ ส่วนตัวสำรองสำหรับ client ที่ไม่ส่งโมเดลเลือกเฉพาะ image IDs ที่ระบบรู้จักและพบในรายการ การระบุ `model` รายคำขอไม่ถูกจำกัดด้วยรายชื่อสำรองนี้ และไม่เปลี่ยนค่า Model ID ที่บันทึกเอง
 
 อ่านรูปแบบและข้อจำกัดจาก [OpenAI image generation](https://developers.openai.com/api/docs/guides/image-generation) และ [Google Gemini image generation](https://aistudio.google.com/docs/image-generation) การรองรับวิดีโอต้องตรวจจากปลายทางที่เลือกเอง Gemini image protocol ไม่ถือว่ารองรับ video compatibility เอกสาร OpenAI Videos API เป็นข้อมูลรูปแบบเดิม ไม่ใช่การรับรองว่าปลายทางนั้นยังเปิดบริการ
 
+Vertex AI รองรับสร้างภาพและแก้ภาพจากภาพอ้างอิงผ่านโมเดล Gemini ใช้ `quality=auto` และขอภาพขนาด 1K โดยแปลงขนาดที่ระบุเป็นอัตราส่วน ผลลัพธ์จัดเก็บเป็น PNG ตามขนาดจริง ตัวเลือกโมเดลในหน้านี้แสดงเฉพาะรุ่นสร้างภาพจากรายการแนะนำของ DODO สำหรับการขอภาพพื้นโปร่งใส ลบพื้นหลัง แก้ภาพด้วย mask หรือสร้างวิดีโอ ให้เลือก provider อื่นที่รองรับงานนั้น [ตั้งค่าและทดสอบ Vertex AI](AI_PROVIDERS.md#google-cloud-vertex-ai)
+
 ## เครื่องมือ
 
 | Operation | ผลลัพธ์ |
 |---|---|
-| `creative_models` | อ่านรายชื่อโมเดลจาก API และค่าเริ่มต้น เพื่อให้ AI เลือกโมเดลตามงาน ไม่มีการสร้างสื่อ |
+| `creative_models` | อ่านค่าเริ่มต้นและรายชื่อโมเดลจาก API หรือรายการแนะนำของ DODO สำหรับ Vertex AI เพื่อให้ AI เลือกโมเดลตามงาน |
 | `image_generate` | สร้างภาพจาก `prompt` พร้อม `model` ที่เลือกได้ แล้วคืน `jobId` สำหรับอ่านผล PNG |
+| `image_edit` | สร้างภาพจากคำสั่งและภาพอ้างอิง 1–4 ภาพ แล้วคืน `jobId` ตัวเลือก `mask` ใช้ได้กับ OpenAI-compatible Images ที่รองรับ |
 | `image_crop` | ครอป 1–16 บริเวณด้วย `regions` หรือแบ่งเป็น `grid` แล้วคืน PNG resources ทันที |
 | `image_remove_background` | ส่งภาพที่เลือกเพื่อแยกวัตถุหลักบนพื้นโปร่งใส แล้วคืน `jobId` |
 | `video_generate` | สร้างวิดีโอจากข้อความ พร้อมภาพอ้างอิงที่เลือกได้ แล้วคืน `jobId` |
@@ -94,11 +99,11 @@ dodo_media(operation="creative_job",args={jobId:"creative_…"})
 
 ใช้ `jobId` ที่ได้จริงจากคำขอแรกเพื่อรับผลจากงานเดิม ไม่เริ่มงานสร้างซ้ำเพื่อดูสถานะ
 
-รุ่น 1.11.1 มี Full 185 capabilities (ค่าเริ่มต้นซ่อน sub-agent 4 tools จึงเห็น 181), Compact 20 และ Hybrid 49 การสร้างลิงก์ใช้ HTTP server และ origin ที่ตั้งไว้ ไม่ต้องตั้ง provider หรือใช้คีย์ภาพเพิ่ม
+รุ่น 1.12.0 มี Full 185 capabilities (ค่าเริ่มต้นซ่อน sub-agent 4 tools จึงเห็น 181), Compact 20 และ Hybrid 49 การสร้างลิงก์ใช้ HTTP server และ origin ที่ตั้งไว้ ไม่ต้องตั้ง provider หรือใช้คีย์ภาพเพิ่ม
 
 งานสร้างภาพใช้ขนาด `1024x1024`, `1536x1024`, `1024x1536` หรือ `auto` รูปแบบ OpenAI ส่ง size/quality/background ตามที่เลือก ส่วน Gemini native รองรับ `quality=auto` และขอภาพระดับ `1K` โดยแปลง size เป็นอัตราส่วน `1:1`, `3:2`, `2:3` หรือปล่อยอัตโนมัติ ขนาด PNG ที่โมเดลคืนมาอาจต่างจากจำนวนพิกเซลใน size; metadata ของผลลัพธ์เป็นขนาดจริง Adapter สร้างวิดีโอรองรับ `1280x720`/`720x1280` และ 4, 8, 12, 16 หรือ 20 วินาทีตามปลายทาง ไม่มีการเปลี่ยนโมเดลหรือเรียกสร้างใหม่เพื่อเลี่ยงข้อผิดพลาดเอง
 
-OpenAI-compatible Images ต้องคืน PNG แบบ `b64_json`; Gemini ต้องคืน inline base64 PNG จาก Interactions ไม่ดาวน์โหลดภาพจาก URL ที่ปลายทางส่งกลับ ไม่ตาม redirect และไม่ส่ง credentials ต่อไปยัง URL อื่น การตั้งค่าผ่านหรือการที่ text chat ใช้ได้ไม่รับรอง operation ภาพ/วิดีโอ หากรูปแบบไม่รองรับจะรายงานปัญหาโดยไม่ส่งงานซ้ำ การตรวจรับ Google Gemini native ใช้ protocol fixtures และยังไม่มี live acceptance ด้วยคีย์ทางการในการตรวจรับครั้งนี้ ดู [Test report](TEST_REPORT.md)
+OpenAI-compatible Images ต้องคืน PNG แบบ `b64_json` ส่วน Gemini Interactions ต้องคืน inline base64 PNG และ Vertex AI ต้องคืน PNG หรือ JPEG ใน `inlineData` ระบบไม่ดาวน์โหลดภาพจาก URL ที่ปลายทางส่งกลับ ไม่ตาม redirect และไม่ส่ง credentials ต่อไปยัง URL อื่น การตั้งค่าผ่านหรือการที่ text chat ใช้ได้ไม่รับรอง operation ภาพ/วิดีโอ หากรูปแบบไม่รองรับจะรายงานปัญหาโดยไม่ส่งงานซ้ำ ดู [ขอบเขตการทดสอบ](TEST_REPORT.md)
 
 ## แอนิเมชันวนลูปในเครื่อง (Gift engine)
 
@@ -260,7 +265,7 @@ Token ที่ใช้ส่งคำขอหมดอายุระหว�
 
 `multimodal_status` คืน `serverVersion`, readiness และ `blockers`/`videoBlockers` เช่น connection หายหรือปิด, credential หาย/ต้องกรอกใหม่, protocol ไม่รองรับ หรือ scope ไม่พอ สถานะนี้ตรวจการตั้งค่าในเครื่องและไม่เรียกสร้างภาพ
 
-ใน Local Config ใช้ **ทดสอบการเชื่อมต่อ (ไม่สร้างภาพ)** เพื่อตรวจคีย์ผ่าน metadata API พร้อมจำนวนโมเดล เวลา และ latency ผลผ่านไม่ได้ยืนยันว่าสร้างภาพ/วิดีโอได้หรือมีเครดิต บาง provider ไม่เปิด model-list แต่ยังใช้ explicit Model ID ที่รองรับได้
+ใน Local Config ใช้ **ทดสอบการเชื่อมต่อ (ไม่สร้างภาพ)** เพื่อตรวจข้อมูลรับรองผ่าน metadata API หรือ `countTokens` สำหรับ Vertex AI ผลทดสอบระบุเวลาและ latency ส่วนสิทธิ์สร้างภาพ วิดีโอ และเครดิตขึ้นอยู่กับบัญชีและโมเดลที่เลือก ผู้ใช้กรอก Model ID เองได้เมื่อต้องการใช้โมเดลที่ไม่มีในรายการ
 
 งานที่ล้มมี `diagnostics` แบบจำกัดขนาดและกรองความลับ: HTTP status, provider code/message, request ID, retry-after, phase และผลลัพธ์ `rejected`/`not_sent`/`unknown` การปฏิเสธที่ชัดเจน เช่น quota/rate limit ใช้ `failed`; คำขอที่ส่งแล้วแต่ไม่ทราบผลยังใช้ `uncertain` ห้ามอนุมานว่าทุก 429 ของทุก provider รับรองว่าจะไม่คิดเงิน และห้ามสลับโมเดลเพื่อ retry งานเสียเงินเอง
 

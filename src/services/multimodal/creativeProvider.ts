@@ -6,8 +6,10 @@ import { randomBytes } from 'node:crypto';
 import { DodoError } from '../../errors.js';
 import { addressClass } from '../../security/outboundAddress.js';
 import type { Provider } from '../ai/contracts.js';
-import { validateEndpoint } from '../ai/network.js';
+import { providerAuthHeaders, validateEndpoint } from '../ai/network.js';
+import { vertexModelAction } from '../ai/vertex.js';
 import { providerFailure } from './creativeDiagnostics.js';
+import { isCreativeConnection } from './creativeSettings.js';
 
 const MiB = 1024 * 1024;
 const IMAGE_CAP = 16 * MiB;
@@ -15,10 +17,11 @@ const JSON_CAP = 24 * MiB;
 const VIDEO_CAP = 64 * MiB;
 const DEADLINE_MS = 180000;
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_HEADER = Buffer.from([0xff, 0xd8, 0xff]);
 const VIDEO_ID = /^[a-zA-Z0-9_-]{1,200}$/;
 const REMOVE_BACKGROUND = 'Remove only the background from this image. Preserve the main foreground subject, its colors, fine details, shape and proportions. Do not add objects, shadows or text. Return the isolated foreground on a fully transparent background.';
 
-/** Leaves room for multipart fields or Gemini base64 expansion within transport caps. */
+/** Leaves room for multipart fields or base64 expansion within transport caps. */
 export const CREATIVE_EDIT_INPUT_BYTES = 16 * MiB;
 export function assertCreativeEditInputBudget(images: readonly Buffer[], mask?: Buffer): void {
   const bytes = images.reduce((sum, image) => sum + image.length, mask?.length ?? 0);
@@ -36,8 +39,18 @@ export interface CreativeImageInput {
 export interface CreativeEditInput extends CreativeImageInput { images: Buffer[]; mask?: Buffer | undefined }
 export interface CreativeVideoInput { model: string; prompt: string; size: string; seconds: number; reference?: Buffer | undefined }
 export interface CreativeVideoJob { id: string; status: 'queued' | 'in_progress' | 'completed' | 'failed'; progress: number }
-export interface CreativeImageResult { bytes: Buffer; mimeType: 'image/png' }
+export interface CreativeImageResult { bytes: Buffer; mimeType: 'image/png' | 'image/jpeg' }
 interface RequestBody { bytes: Buffer; contentType: string }
+
+export function assertVertexImageOptions(input: Pick<CreativeImageInput, 'quality' | 'background'>, masked = false): void {
+  if (masked) throw new DodoError('NOT_SUPPORTED', 'Vertex AI image edits do not support masks');
+  if (input.background === 'transparent') throw new DodoError('NOT_SUPPORTED', 'Vertex AI image models do not support transparent backgrounds');
+  if (input.quality !== 'auto') throw new DodoError('NOT_SUPPORTED', 'Vertex AI image generation requires quality=auto');
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
 
 function multipart(fields: Record<string, string>, image?: Buffer, imageField: 'image[]' | 'input_reference' = 'image[]', files: Array<{ field: 'image[]' | 'mask'; bytes: Buffer }> = []): RequestBody {
   const boundary = `dodo-${randomBytes(24).toString('hex')}`;
@@ -54,10 +67,10 @@ function multipart(fields: Record<string, string>, image?: Buffer, imageField: '
   return { bytes: Buffer.concat(parts), contentType: `multipart/form-data; boundary=${boundary}` };
 }
 
-/** OpenAI-compatible Images/video and native Gemini Interactions. Credentials and provider-controlled URLs never reach tool results. */
+/** Bounded OpenAI-compatible and native Google media requests. */
 export class CreativeProvider {
   constructor(private readonly connection: Provider, private readonly key: string, private readonly ports: number[]) {
-    if (!connection.enabled || !['responses', 'chat-completions', 'gemini'].includes(connection.protocol)) throw new DodoError('NOT_SUPPORTED', 'creative media requires an enabled OpenAI-compatible or Gemini image connection');
+    if (!isCreativeConnection(connection)) throw new DodoError('NOT_SUPPORTED', 'creative media requires an enabled OpenAI-compatible, Gemini or Vertex AI image connection');
     validateEndpoint(connection, ports);
     if (!key) throw new DodoError('AUTH_REQUIRED', 'configure an API key for creative media first');
     if (key.length > 4096 || /[\x00-\x20\x7f]/.test(key)) throw new DodoError('INVALID_INPUT', 'invalid creative media credential');
@@ -82,7 +95,8 @@ export class CreativeProvider {
     }
     const chosen = addresses.find(entry => entry.family === 4) ?? addresses[0]!;
     const url = new URL(`${base.toString().replace(/\/$/, '')}/${suffix}`);
-    const uploadCap = this.connection.protocol === 'gemini' ? JSON_CAP : IMAGE_CAP + MiB;
+    const protocol = this.connection.protocol;
+    const uploadCap = protocol === 'gemini' || protocol === 'vertex' ? JSON_CAP : IMAGE_CAP + MiB;
     if ((body?.bytes.length ?? 0) > uploadCap) throw new DodoError('RESOURCE_LIMIT', 'creative media request exceeds its upload budget');
     if (active.aborted) throw beforeFailure();
     beforeSend?.();
@@ -95,7 +109,13 @@ export class CreativeProvider {
       try {
         request = (url.protocol === 'https:' ? https : http).request(url, {
           method: body ? 'POST' : 'GET', agent: false, signal: active,
-          headers: { ...(this.connection.protocol === 'gemini' ? { 'x-goog-api-key': this.key, 'api-revision': '2026-05-20' } : { authorization: `Bearer ${this.key}` }), accept: suffix.endsWith('/content') ? 'video/mp4' : 'application/json', 'accept-encoding': 'identity', ...(body ? { 'content-type': body.contentType, 'content-length': String(body.bytes.length) } : {}) },
+          headers: {
+            ...providerAuthHeaders(this.connection, this.key),
+            ...(protocol === 'gemini' ? { 'api-revision': '2026-05-20' } : {}),
+            accept: suffix.endsWith('/content') ? 'video/mp4' : 'application/json',
+            'accept-encoding': 'identity',
+            ...(body ? { 'content-type': body.contentType, 'content-length': String(body.bytes.length) } : {}),
+          },
           lookup: (_hostname, options, callback) => {
             if (typeof options === 'object' && options.all) callback(null, [chosen]);
             else callback(null, chosen.address, chosen.family);
@@ -107,7 +127,13 @@ export class CreativeProvider {
           }
           if (status < 200 || status >= 300) {
             const chunks: Buffer[] = []; let size = 0, done = false;
-            const finish = () => { if (done) return; done = true; reject(providerFailure(status, Buffer.concat(chunks), response.headers, [this.key, this.connection.baseUrl, host])); };
+            const finish = () => {
+              if (done) return;
+              done = true;
+              // Google may include project and service account identifiers in permission errors.
+              const body = this.connection.vertexAuth ? Buffer.alloc(0) : Buffer.concat(chunks);
+              reject(providerFailure(status, body, response.headers, [this.key, this.connection.baseUrl, host]));
+            };
             response.on('data', (chunk: Buffer) => { const remaining = 16384 - size; if (remaining > 0) { chunks.push(chunk.subarray(0, remaining)); size += Math.min(remaining, chunk.length); } if (chunk.length > remaining) { finish(); response.destroy(); } });
             response.on('end', finish); response.on('aborted', finish); response.on('error', finish); response.on('close', finish); return;
           }
@@ -150,26 +176,31 @@ export class CreativeProvider {
     return this.png(item.b64_json);
   }
 
-  private png(encoded: string): CreativeImageResult {
+  private decodeImage(encoded: string): Buffer {
     if (encoded.length > Math.ceil(IMAGE_CAP / 3) * 4) throw new DodoError('RESOURCE_LIMIT', 'generated image exceeds 16 MiB');
     const decoded = Buffer.from(encoded, 'base64');
     if (decoded.length > IMAGE_CAP) throw new DodoError('RESOURCE_LIMIT', 'generated image exceeds 16 MiB');
-    if (decoded.toString('base64') !== encoded || !decoded.subarray(0, PNG_HEADER.length).equals(PNG_HEADER)) throw new DodoError('NOT_SUPPORTED', 'creative media did not return a supported PNG image');
+    if (decoded.toString('base64') !== encoded) throw new DodoError('NOT_SUPPORTED', 'creative media did not return a valid base64 image');
+    return decoded;
+  }
+
+  private png(encoded: string): CreativeImageResult {
+    const decoded = this.decodeImage(encoded);
+    if (!decoded.subarray(0, PNG_HEADER.length).equals(PNG_HEADER)) throw new DodoError('NOT_SUPPORTED', 'creative media did not return a supported PNG image');
     return { bytes: decoded, mimeType: 'image/png' };
   }
 
   private geminiImage(bytes: Buffer): CreativeImageResult {
     const response = this.json(bytes);
     if (response.status !== undefined && response.status !== 'completed') throw new DodoError('NOT_SUPPORTED', 'Gemini image generation did not complete; request was not retried');
-    const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
     let images: Record<string, unknown>[];
     if (Array.isArray(response.steps)) {
       images = response.steps.flatMap(step => {
-        const value = object(step);
-        return value.type === 'model_output' && Array.isArray(value.content) ? value.content.map(object).filter(item => item.type === 'image') : [];
+        const value = record(step);
+        return value.type === 'model_output' && Array.isArray(value.content) ? value.content.map(record).filter(item => item.type === 'image') : [];
       });
-    } else if (response.output_image !== undefined) images = [object(response.output_image)];
-    else images = Array.isArray(response.outputs) ? response.outputs.map(object).filter(item => item.type === 'image') : [];
+    } else if (response.output_image !== undefined) images = [record(response.output_image)];
+    else images = Array.isArray(response.outputs) ? response.outputs.map(record).filter(item => item.type === 'image') : [];
     if (images.length !== 1 || typeof images[0]!.data !== 'string' || (images[0]!.mime_type !== undefined && images[0]!.mime_type !== 'image/png')) throw new DodoError('NOT_SUPPORTED', 'Gemini must return one inline base64 PNG image; remote image URLs are not downloaded');
     return this.png(images[0]!.data as string);
   }
@@ -180,6 +211,30 @@ export class CreativeProvider {
   private async geminiRequest(model: string, input: string | Array<Record<string, string>>, format: Record<string, string>, signal?: AbortSignal, beforeSend?: () => void): Promise<CreativeImageResult> {
     const bytes = Buffer.from(JSON.stringify({ model, input, store: false, stream: false, response_format: { type: 'image', mime_type: 'image/png', ...format } }));
     return this.geminiImage(await this.request('interactions', { bytes, contentType: 'application/json' }, JSON_CAP, signal, beforeSend));
+  }
+
+  private async vertexRequest(input: CreativeImageInput, images: readonly Buffer[], signal?: AbortSignal, beforeSend?: () => void): Promise<CreativeImageResult> {
+    const suffix = vertexModelAction(input.model, 'generateContent');
+    const aspectRatio = input.size === '1536x1024' ? '3:2' : input.size === '1024x1536' ? '2:3' : input.size === '1024x1024' ? '1:1' : undefined;
+    const prompt = input.background === 'opaque' ? `${input.prompt}\nUse a fully opaque background.` : input.prompt;
+    const parts = [{ text: prompt }, ...images.map(image => ({ inlineData: { mimeType: 'image/png', data: image.toString('base64') } }))];
+    const bytes = Buffer.from(JSON.stringify({
+      contents: [{ role: 'user', parts }],
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { imageSize: '1K', ...(aspectRatio ? { aspectRatio } : {}) } },
+    }));
+    const response = this.json(await this.request(suffix, { bytes, contentType: 'application/json' }, JSON_CAP, signal, beforeSend));
+    const candidate = Array.isArray(response.candidates) && response.candidates.length === 1 ? record(response.candidates[0]) : {};
+    const output = record(candidate.content).parts;
+    if (candidate.finishReason !== 'STOP' || !Array.isArray(output)) throw new DodoError('NOT_SUPPORTED', 'Vertex AI image generation did not complete with usable content');
+    const inline = output.map(record).filter(part => part.thought !== true && part.inlineData !== undefined).map(part => record(part.inlineData));
+    const image = inline.length === 1 ? inline[0] : undefined;
+    if (typeof image?.data !== 'string') throw new DodoError('NOT_SUPPORTED', 'Vertex AI must return one inline image');
+    if (image.mimeType === 'image/png') return this.png(image.data);
+    if (image.mimeType === 'image/jpeg') {
+      const decoded = this.decodeImage(image.data);
+      if (decoded.subarray(0, JPEG_HEADER.length).equals(JPEG_HEADER)) return { bytes: decoded, mimeType: 'image/jpeg' };
+    }
+    throw new DodoError('NOT_SUPPORTED', 'Vertex AI did not return a supported PNG or JPEG image');
   }
 
   private validateModel(model: string): void {
@@ -195,6 +250,7 @@ export class CreativeProvider {
    */
   private requireVideoCompatibility(): void {
     if (this.connection.protocol === 'gemini') throw new DodoError('NOT_SUPPORTED', 'Gemini image connections do not implement OpenAI-compatible video operations');
+    if (this.connection.protocol === 'vertex') throw new DodoError('NOT_SUPPORTED', 'DODO does not support video on this Vertex AI connection');
     const hostname = new URL(this.connection.baseUrl).hostname.toLowerCase().replace(/\.+$/, '');
     if (hostname === 'api.openai.com') throw new DodoError('NOT_SUPPORTED', 'OpenAI Videos API retired on 2026-09-24; configure a compatible video provider before using video operations');
   }
@@ -202,6 +258,10 @@ export class CreativeProvider {
   async generateImage(input: CreativeImageInput, signal?: AbortSignal, beforeSend?: () => void): Promise<CreativeImageResult> {
     this.validateModel(input.model); this.validatePrompt(input.prompt);
     if (!['auto', '1024x1024', '1536x1024', '1024x1536'].includes(input.size) || !['auto', 'low', 'medium', 'high'].includes(input.quality) || !['auto', 'opaque', 'transparent'].includes(input.background)) throw new DodoError('INVALID_INPUT', 'invalid creative image options');
+    if (this.connection.protocol === 'vertex') {
+      assertVertexImageOptions(input);
+      return this.vertexRequest(input, [], signal, beforeSend);
+    }
     if (this.connection.protocol === 'gemini') {
       if (input.quality !== 'auto') throw new DodoError('NOT_SUPPORTED', 'Gemini native image generation supports quality=auto; OpenAI quality levels are not silently translated');
       const background = input.background === 'transparent' ? '\nReturn the image on a fully transparent background.' : input.background === 'opaque' ? '\nUse a fully opaque background.' : '';
@@ -214,6 +274,7 @@ export class CreativeProvider {
 
   async removeBackground(input: { model: string; image: Buffer }, signal?: AbortSignal, beforeSend?: () => void): Promise<CreativeImageResult> {
     this.validateModel(input.model);
+    if (this.connection.protocol === 'vertex') throw new DodoError('NOT_SUPPORTED', 'Vertex AI image models do not support background removal');
     if (input.image.length > IMAGE_CAP) throw new DodoError('RESOURCE_LIMIT', 'background removal image exceeds 16 MiB');
     if (!input.image.subarray(0, PNG_HEADER.length).equals(PNG_HEADER)) throw new DodoError('INVALID_INPUT', 'background removal input must be a PNG image');
     if (this.connection.protocol === 'gemini') return this.geminiRequest(input.model, [{ type: 'text', text: REMOVE_BACKGROUND }, { type: 'image', mime_type: 'image/png', data: input.image.toString('base64') }], {}, signal, beforeSend);
@@ -231,6 +292,10 @@ export class CreativeProvider {
       if (!image.subarray(0, PNG_HEADER.length).equals(PNG_HEADER)) throw new DodoError('INVALID_INPUT', 'image edit inputs must be normalized PNG images');
     }
     if (!['auto', '1024x1024', '1536x1024', '1024x1536'].includes(input.size) || !['auto', 'low', 'medium', 'high'].includes(input.quality) || !['auto', 'opaque', 'transparent'].includes(input.background)) throw new DodoError('INVALID_INPUT', 'invalid creative image options');
+    if (this.connection.protocol === 'vertex') {
+      assertVertexImageOptions(input, Boolean(input.mask));
+      return this.vertexRequest(input, input.images, signal, beforeSend);
+    }
     if (this.connection.protocol === 'gemini') {
       if (input.mask) throw new DodoError('NOT_SUPPORTED', 'masked edits need an OpenAI-compatible Images connection; Gemini Interactions has no edit mask');
       if (input.quality !== 'auto') throw new DodoError('NOT_SUPPORTED', 'Gemini native image generation supports quality=auto; OpenAI quality levels are not silently translated');

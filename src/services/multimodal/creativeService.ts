@@ -3,7 +3,8 @@ import { digestOf, newId } from '../../util/hash.js';
 import type { ToolCtx, Principal } from '../../tools/context.js';
 import { projectAuthority, isOwner } from '../../security/projectAuthority.js';
 import type { ResourceInfoData } from '../resources/contracts.js';
-import { CreativeProvider, assertCreativeEditInputBudget, type CreativeImageInput, type CreativeVideoInput } from './creativeProvider.js';
+import { normalizeVertexModel } from '../ai/vertex.js';
+import { CreativeProvider, assertCreativeEditInputBudget, assertVertexImageOptions, type CreativeImageInput, type CreativeVideoInput } from './creativeProvider.js';
 import { cropCreativeImage, normalizeCreativeImage, normalizeCreativeMask, gridCreativeRegions, type CreativeGrid } from './creativeImages.js';
 import { CreativeModelId, creativeModelHint, isCreativeConnection, supportsCreativeVideoConnection, resolveAutoImageModel } from './creativeSettings.js';
 import { loadSharpBackend } from './sharpBackend.js';
@@ -77,11 +78,12 @@ export class CreativeService {
     const settings = installation.ai.settings, config = settings.media();
     if (!config.connectionId) throw new DodoError('AUTH_REQUIRED', 'configure an image provider URL and API key in Local Config > Providers > Creative Media');
     const connection = settings.connection(config.connectionId);
-    if (!isCreativeConnection(connection)) throw new DodoError('NOT_SUPPORTED', 'Creative Media needs an enabled OpenAI-compatible Images or Gemini image connection');
+    if (!isCreativeConnection(connection)) throw new DodoError('NOT_SUPPORTED', 'Creative Media needs an enabled OpenAI-compatible, Gemini or Vertex AI image connection');
     return { settings, config, connection, digest: digestOf({ connection, imageModel: config.imageModel, videoModel: config.videoModel }) };
   }
   private videoConfiguration(ctx: ToolCtx) {
     const cfg = this.configuration(ctx);
+    if (cfg.connection.protocol === 'vertex') throw new DodoError('NOT_SUPPORTED', 'DODO does not support video on this Vertex AI connection');
     if (!cfg.config.videoEnabled || !cfg.config.videoModel) throw new DodoError('NOT_SUPPORTED', 'video compatibility is not configured; select a supported connection and model in Creative Media');
     if (!supportsCreativeVideoConnection(cfg.connection)) throw new DodoError('NOT_SUPPORTED', 'OpenAI Videos API is retired; use an explicitly configured compatible video connection');
     return cfg;
@@ -99,10 +101,11 @@ export class CreativeService {
     const release = cfg.settings.lease(cfg.connection.id);
     try {
       const page = await cfg.settings.modelsPage(cfg.connection.id, { beforeSend: validate });
-      const advertised = page.models;
       const current = validate();
       const needle = query?.trim().toLowerCase() ?? '';
-      const ids = [...new Set(advertised.map(item => item.id).filter(id => CreativeModelId.safeParse(id).success))]
+      const vertex = page.source === 'catalog';
+      const models = vertex ? page.models.filter(item => item.mediaHint === 'image') : page.models;
+      const ids = [...new Set(models.map(item => item.id).filter(id => CreativeModelId.safeParse(id).success))]
         .filter(id => !needle || id.toLowerCase().includes(needle)).sort();
       return {
         protocol: cfg.connection.protocol,
@@ -113,7 +116,10 @@ export class CreativeService {
         nextCursor: cursor + limit < ids.length ? cursor + limit : null,
         truncated: page.truncated,
         providerPages: page.pages,
-        note: 'Provider-advertised model IDs. mediaHint is inferred only from the name, not proof of API capabilities or quality. Choose a suitable model for this task and pass its exact ID to image_generate, image_remove_background or video_generate; discovery does not create media.',
+        ...(vertex ? { source: 'catalog' as const } : {}),
+        note: vertex
+          ? 'Model IDs from the Vertex AI documentation. Account access and capabilities may vary. Choose an image model for image_generate or image_edit. DODO does not offer video, edit masks, transparent output or background removal on this connection.'
+          : 'Provider-advertised model IDs. mediaHint is inferred only from the name, not proof of API capabilities or quality. Choose a suitable model for this task and pass its exact ID to image_generate, image_remove_background or video_generate; discovery does not create media.',
       };
     } finally { release(); }
   }
@@ -122,10 +128,12 @@ export class CreativeService {
     const settings = this.storage.services.installation?.ai.settings;
     const config = settings?.media();
     const blockers: string[] = [], videoBlockers: string[] = [];
+    let vertex = false;
     if (!ctx.principal.scopes.includes('dodo:exec')) blockers.push('scope_missing');
     if (!settings || !config?.connectionId) blockers.push('connection_missing');
     if (settings && config?.connectionId) {
       const connection = settings.get<ReturnType<typeof settings.connection>>('connection', config.connectionId);
+      vertex = connection?.protocol === 'vertex';
       if (!connection || !connection.enabled) blockers.push('connection_disabled');
       else if (!isCreativeConnection(connection)) blockers.push('protocol_unsupported');
       const key = settings.credentialState(config.connectionId);
@@ -136,10 +144,12 @@ export class CreativeService {
     if (!config?.videoEnabled || !config.videoModel) videoBlockers.push('video_not_configured');
     const available = blockers.length === 0, videoAvailable = available && videoBlockers.length === 0;
     return { enabled: Boolean(config?.connectionId), available, imageModel: config?.imageModel ?? 'auto', videoModel: config?.videoModel ?? '', videoAvailable,
-      videoNote: 'OpenAI Videos API retired on 2026-09-24. Video tools require explicit compatible-provider configuration; no video model is selected by default.',
+      videoNote: vertex ? 'Video tools are unavailable with the Vertex AI connection.' : 'OpenAI Videos API retired on 2026-09-24. Video tools require explicit compatible-provider configuration; no video model is selected by default.',
       localCrop: true, imageUploadEnabled: true, modelCalls: false as const,
       blockers, videoBlockers: [...blockers, ...videoBlockers], readiness: available ? 'ready' as const : 'blocked' as const,
-      note: 'Cloud creation is explicit and may cost money. Crop runs locally. Background removal is a generative edit and can alter details. No 3D tools.' };
+      note: vertex
+        ? 'Cloud creation is explicit and may cost money. Crop runs locally. The Vertex AI connection supports image generation and reference edits. Masks, transparent backgrounds and background removal are unavailable.'
+        : 'Cloud creation is explicit and may cost money. Crop runs locally. Background removal is a generative edit and can alter details. No 3D tools.' };
   }
   private resources() {
     const resources = this.storage.services.resources;
@@ -322,6 +332,11 @@ export class CreativeService {
     const transform = kind === 'video' && 'sourceJobId' in input ? input : undefined;
     const configForRequest = () => kind === 'video' ? this.videoConfiguration(ctx) : this.configuration(ctx);
     const cfg = configForRequest(); this.resources();
+    if (cfg.connection.protocol === 'vertex') {
+      if (kind === 'background_removal') throw new DodoError('NOT_SUPPORTED', 'Vertex AI image models do not support background removal');
+      if (kind === 'image_edit') assertVertexImageOptions(input as EditRequest, Boolean((input as EditRequest).mask));
+      if (kind === 'image') assertVertexImageOptions(input as ImageRequest);
+    }
     if (kind !== 'video') await loadSharpBackend(); // Fail before spending if the output decoder is unavailable.
     let source: Awaited<ReturnType<CreativeService['imageSource']>> | undefined;
     let image: Buffer | undefined;
@@ -390,6 +405,7 @@ export class CreativeService {
         model = resolveAutoImageModel(cfg.connection.protocol, models.map(item => item.id));
         source?.guard();
       }
+      if (cfg.connection.protocol === 'vertex') model = normalizeVertexModel(model);
     }
     catch (error) { release(); throw error; }
     const jobId = newId('creative');

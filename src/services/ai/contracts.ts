@@ -1,11 +1,15 @@
 import { z } from 'zod';
-export const Protocol = z.enum(['responses', 'chat-completions', 'anthropic', 'gemini', 'ollama']);
+import { VERTEX_BASE_URL } from './vertex.js';
+export const Protocol = z.enum(['responses', 'chat-completions', 'anthropic', 'gemini', 'vertex', 'ollama']);
 export const ProviderInput = z.object({
   id: z.string().regex(/^ai_[a-z0-9_-]{8,64}$/).optional(),
   name: z.string().trim().min(1).max(100),
-  provider: z.enum(['openai', 'gemini', 'claude', 'minimax', 'glm', 'kimi', 'ollama', 'custom']),
+  provider: z.enum(['openai', 'gemini', 'vertex', 'claude', 'minimax', 'glm', 'kimi', 'ollama', 'custom']),
   protocol: Protocol,
   baseUrl: z.string().url().max(2048),
+  vertexAuth: z.literal('service-account').optional(),
+  vertexProjectId: z.string().max(30).optional(),
+  vertexLocation: z.string().trim().toLowerCase().max(40).optional(),
   enabled: z.boolean().default(true),
   allowPrivateNetwork: z.boolean().default(false),
   credentialStorage: z.enum(['session', 'keychain', 'env']).default('session'),
@@ -33,6 +37,7 @@ export type ProjectAI = z.infer<typeof ProjectAIInput>;
 export const PRESETS = [
   { provider: 'openai', name: 'OpenAI / GPT', protocol: 'responses', baseUrl: 'https://api.openai.com/v1' },
   { provider: 'gemini', name: 'Gemini', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
+  { provider: 'vertex', name: 'Google Cloud Vertex AI', protocol: 'vertex', baseUrl: VERTEX_BASE_URL },
   { provider: 'claude', name: 'Claude', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
   { provider: 'minimax', name: 'MiniMax', protocol: 'anthropic', baseUrl: 'https://api.minimax.io/anthropic/v1' },
   { provider: 'glm', name: 'GLM / Z.AI', protocol: 'chat-completions', baseUrl: 'https://api.z.ai/api/paas/v4' },

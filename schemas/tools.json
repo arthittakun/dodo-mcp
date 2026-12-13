@@ -46311,7 +46311,7 @@
     {
       "name": "creative_models",
       "title": "List image and video models for AI selection",
-      "description": "Read the configured media provider's actual model IDs without generating or paying for a render. In Auto mode, inspect this list, choose a model suited to the user's task, and pass model to image_generate, image_remove_background or video_generate. Media hints come from names and are not verified capabilities. Supports query and pagination. No project needed; never returns the API key or endpoint. An explicit known model can be used even if listing is unsupported.",
+      "description": "Read model IDs from the configured media provider or the Vertex AI catalog without starting a render. In Auto mode, inspect this list, choose a model suited to the user's task, and pass its model ID to the appropriate image or video tool. Media hints come from names. Supports query and pagination. No project needed. An explicit known model can be used even if listing is unavailable.",
       "requiredScope": "dodo:read",
       "annotations": {
         "readOnlyHint": true,
@@ -46460,6 +46460,10 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "source": {
+                    "type": "string",
+                    "const": "catalog"
                   },
                   "note": {
                     "type": "string"
@@ -56884,7 +56888,7 @@
     {
       "name": "image_edit",
       "title": "Draw from reference images",
-      "description": "Draw a new image conditioned on 1-4 owned reference images (resourceId, assetId or workspace path), optionally repainting only part of the first one: mask is a PNG the same size as the first image whose TRANSPARENT pixels may be repainted and opaque pixels are kept. Use it to keep a character consistent across new poses, outfits or scenes. For animation frames, call animation_frames_plan first and pass its guide and the character as images, its mask, prompt and size, with background transparent. Submits one paid request (OpenAI-compatible /images/edits; Gemini without mask); returns jobId for creative_job. Reuse the same idempotencyKey after a lost response.",
+      "description": "Draw a new image conditioned on 1-4 owned reference images (resourceId, assetId or workspace path), optionally repainting only part of the first one: mask is a PNG the same size as the first image whose TRANSPARENT pixels may be repainted and opaque pixels are kept. Use it to keep a character consistent across new poses, outfits or scenes. For animation frames, call animation_frames_plan first and pass its guide and the character as images, its mask, prompt and size, with background transparent. Gemini Interactions and Vertex AI support reference edits without masks. Vertex AI requires quality=auto and standard opaque output. Submits one paid request and returns jobId for creative_job. Reuse the same idempotencyKey after a lost response.",
       "requiredScope": "dodo:exec",
       "annotations": {
         "readOnlyHint": false,

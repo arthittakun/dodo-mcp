@@ -14,11 +14,13 @@ DODO รองรับภาพ เสียง วิดีโอ เบรา
 
 Compact surface ใช้ `dodo_media`, `dodo_browser` และ `dodo_game` ส่วน Full surface มี tool รายตัวครบ
 
-รุ่น 1.11.1 มี Full 185 capabilities (ค่าเริ่มต้น 181 เมื่อซ่อน sub-agent), Compact 20 และ Hybrid 49
+รุ่น 1.12.0 มี Full 185 capabilities (ค่าเริ่มต้น 181 เมื่อซ่อน sub-agent), Compact 20 และ Hybrid 49
 
 ## Creative Media
 
-ตั้งค่าที่ **Local Config → Providers & Profiles → Creative Media** ใช้ฟอร์มเพิ่ม/แก้ provider เพื่อกรอกชื่อ, API protocol, Base URL และคีย์ได้เอง มี preset OpenAI, Google Gemini และ Custom ที่แก้ไขได้ config/preset ใหม่เลือกโมเดลเป็น **Auto** จึงบันทึกด้วย URL/key ได้ก่อนรู้ Model ID เดิมที่ผู้ใช้บันทึกเองยังอยู่ เมื่อบันทึก provider ที่เปิดใช้แล้ว AI เรียกสร้างภาพจากแชตแบบ global ได้ทันทีโดยไม่ต้องสร้างหรือเลือกโปรเจกต์ ไม่ต้องส่ง workspace context หรือเปิด media/upload switches ฟิลด์เก่า `enabled`, `allowImageUpload`, `projectIds` ไม่ใช้จำกัดงานภาพอีก ส่วนครอป/แบ่ง grid ทำในเครื่องโดยไม่ต้องมีคีย์
+ตั้งค่าที่ **Local Config → Providers & Profiles → Creative Media** ใช้ฟอร์มเพิ่ม/แก้ provider เพื่อเลือก OpenAI, Google Gemini, Google Cloud Vertex AI หรือ Custom ตัวเลือกใหม่ใช้โมเดล **Auto** จึงบันทึกได้ก่อนรู้ Model ID เมื่อบันทึก provider ที่เปิดใช้แล้ว AI เรียกสร้างภาพจากแชตแบบ global ได้ทันทีโดยไม่ต้องสร้างหรือเลือกโปรเจกต์ ไม่ต้องส่ง workspace context หรือเปิด media/upload switches ฟิลด์เก่า `enabled`, `allowImageUpload`, `projectIds` ไม่ใช้จำกัดงานภาพอีก ส่วนครอป/แบ่ง grid ทำในเครื่องโดยไม่ต้องมีคีย์
+
+Google Cloud Vertex AI รองรับ Express API Key และ Service Account JSON สำหรับ Gemini `generateContent` เลือก **Service Account JSON** แล้วอัปโหลดไฟล์ผ่าน Local Config ระบบอ่าน Project ID จากไฟล์และใช้ Location `global` เป็นค่าเริ่มต้น การสร้างและแก้ภาพอ้างอิงใช้ `quality=auto` และภาพพื้นทึบ รายชื่อโมเดล Vertex AI ใน DODO เป็นรายการแนะนำ ตรวจสิทธิ์ด้วยปุ่มทดสอบการเชื่อมต่อ [คู่มือ Vertex AI](AI_PROVIDERS.md#google-cloud-vertex-ai)
 
 เครื่องมือ creative, resource, download links, `multimodal_status` และ `dodo_discover` ใช้แบบ global ได้กับ client ที่ยืนยันตัวตนระดับ installation และมี OAuth scopes ของ operation รวม managed mode โดยไม่ตรวจ project AI allowlist หรือขอ project trust approval ผลงานยังแยกตามผู้เรียก การส่ง context หรือ target อย่างชัดเจนเลือก runtime และ policy ของโปรเจกต์นั้น `media_save` ยังต้องมี context ของโปรเจกต์ปลายทาง และรับ resource ที่ผู้เรียกสร้างแบบ global ได้ด้วย legacy login ต้อง reconnect ส่วน delegated agent ที่ถูกจำกัดโปรเจกต์ใช้ global ไม่ได้
 

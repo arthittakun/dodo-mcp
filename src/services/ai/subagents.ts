@@ -293,5 +293,5 @@ export class Subagents {
       const p=JSON.parse(row.payload) as Payload;
       if (p.executorId===this.executorId && (!TERMINAL.has(row.status) || p.error==='UNCERTAIN')) this.installation.store.db.prepare("UPDATE ai_runs SET status='interrupted',updated_at=? WHERE id=?").run(Date.now(),row.id);
     }
-    this.settings.credentials.close(); }
+    this.settings.close(); }
 }

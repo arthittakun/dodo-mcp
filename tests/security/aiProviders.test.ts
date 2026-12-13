@@ -1,9 +1,11 @@
 import http from 'node:http';
+import https from 'node:https';
 import dns from 'node:dns/promises';
 import { describe, it, expect, vi } from 'vitest';
-import { generate } from '../../src/services/ai/adapters.js';
-import { providerRequest } from '../../src/services/ai/network.js';
+import { decodeReply, generate } from '../../src/services/ai/adapters.js';
+import { providerRequest, validateEndpoint } from '../../src/services/ai/network.js';
 import { PRESETS, ProfileInput, ProviderInput, type Provider } from '../../src/services/ai/contracts.js';
+import { VERTEX_BASE_URL } from '../../src/services/ai/vertex.js';
 const profile = { ...ProfileInput.parse({ name:'fixture',connectionId:'ai_fixture01',model:'fixture-model',toolCalling:true }),id:'profile_fixture01' };
 const key='synthetic-provider-credential-123456';
 const sse=(events:unknown[])=>events.map(e=>`data: ${JSON.stringify(e)}\n\n`).join('');
@@ -21,8 +23,11 @@ async function fixture(handle:(req:http.IncomingMessage,res:http.ServerResponse)
   return {baseUrl,close:()=>new Promise<void>(r=>{server.close(()=>r());server.closeAllConnections();})};
 }
 const connection=(baseUrl:string):Provider=>({...ProviderInput.parse({name:'fixture',provider:'custom',protocol:'responses',baseUrl,allowPrivateNetwork:true}),id:'ai_fixture01'});
+const vertexConnection: Provider = {
+  ...connection(VERTEX_BASE_URL), provider: 'vertex', protocol: 'vertex', allowPrivateNetwork: false,
+};
 describe('provider protocol transport and secret boundaries',()=>{
-  it.each(PRESETS)('$provider: fragmented stream, IDs, continuation and tool-result round trip',async preset=>{
+  it.each(PRESETS.filter(preset => preset.protocol !== 'vertex'))('$provider: fragmented stream, IDs, continuation and tool-result round trip',async preset=>{
     const bodies:Record<string,unknown>[]=[];let calls=0;
     const f=await fixture(async(req,res)=>{let raw='';for await(const b of req)raw+=String(b);bodies.push(JSON.parse(raw) as Record<string,unknown>);const body=reply(preset.protocol,calls++>0);res.setHeader('content-type',preset.protocol==='ollama'?'application/x-ndjson':'text/event-stream');res.write(body.slice(0,17));setTimeout(()=>res.end(body.slice(17)),5);});
     try {
@@ -36,6 +41,80 @@ describe('provider protocol transport and secret boundaries',()=>{
       if(preset.protocol==='responses'||preset.protocol==='gemini')expect(bodies[0]?.store).toBe(false);
       if(preset.protocol==='gemini')expect(JSON.stringify(bodies[1])).toContain('opaque-gemini-signature');
     } finally {await f.close();}
+  });
+  it('uses the official Vertex Express API and preserves signed parallel calls through the next turn', async () => {
+    const requests: Array<{ path: string | undefined; method: string | undefined; headers: http.IncomingHttpHeaders; body: unknown }> = [];
+    const modelContent = { role: 'model', parts: [
+      { thought: true, text: 'private reasoning' },
+      { functionCall: { name: 'test_tool', args: { value: 1 } }, thoughtSignature: 'opaque-signature' },
+      { functionCall: { name: 'test_tool', args: { value: 2 } } },
+    ] };
+    const f = await fixture(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += String(chunk);
+      requests.push({ path: req.url, method: req.method, headers: req.headers, body: JSON.parse(raw) as unknown });
+      const content = requests.length === 1 ? modelContent : { role: 'model', parts: [{ text: 'OK' }] };
+      const body = JSON.stringify({ candidates: [{ content, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, thoughtsTokenCount: 4 } });
+      res.setHeader('content-type', 'application/json');
+      res.write(body.slice(0, 17));
+      res.end(body.slice(17));
+    });
+    const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '8.8.8.8', family: 4 }] as never);
+    const request = vi.spyOn(https, 'request').mockImplementation((...args) => {
+      const [url, options, callback] = args as unknown as [URL, https.RequestOptions, (res: http.IncomingMessage) => void];
+      return http.request(new URL(url.pathname, f.baseUrl), options, callback);
+    });
+    try {
+      const parameters = { type: 'object', properties: { value: { type: 'integer' } }, required: ['value'], additionalProperties: false };
+      const input = { task: 'call test_tool on the image', instructions: 'fixture', turns: [],
+        tools: [{ name: 'test_tool', description: 'fixture', parameters: { ...parameters, $schema: 'https://json-schema.org/draft/2020-12/schema' } }],
+        images: [{ mimeType: 'image/png', data: 'aW1hZ2U=' }] };
+      const p = { ...profile, model: 'models/gemini-2.5-flash', imageInput: true };
+      const chunks: string[] = [];
+      const first = await generate(vertexConnection, p, key, input, [], new AbortController().signal, chunk => chunks.push(chunk));
+      expect(first.text).toBe('');
+      expect(chunks).toEqual([]);
+      expect(first.calls).toEqual([
+        { id: 'call_1', name: 'test_tool', args: { value: 1 } },
+        { id: 'call_2', name: 'test_tool', args: { value: 2 } },
+      ]);
+      const results = first.calls.map((call, index) => ({ id: call.id, name: call.name, content: `result ${index + 1}` })).reverse();
+      const second = await generate(vertexConnection, p, key, { ...input, turns: [{ reply: first, results }] }, [], new AbortController().signal, chunk => chunks.push(chunk));
+      expect(second.text).toBe('OK');
+      expect(second.usage).toEqual({ input: 3, output: 6 });
+      expect(chunks).toEqual(['OK']);
+      expect(request).toHaveBeenCalledTimes(2);
+      const url = new URL('publishers/google/models/gemini-2.5-flash:generateContent', `${VERTEX_BASE_URL}/`);
+      expect(request.mock.calls.every(call => String(call[0]) === url.href)).toBe(true);
+      expect(requests.every(entry => entry.path === url.pathname && entry.method === 'POST' && entry.headers['x-goog-api-key'] === key && !entry.headers.authorization)).toBe(true);
+      expect(JSON.stringify(requests.map(entry => entry.body))).not.toContain(key);
+      expect(requests[0]?.body).toEqual({
+        contents: [{ role: 'user', parts: [{ text: input.task }, { inlineData: input.images[0] }] }],
+        systemInstruction: { parts: [{ text: input.instructions }] },
+        tools: [{ functionDeclarations: [{ name: 'test_tool', description: 'fixture', parametersJsonSchema: parameters }] }],
+        generationConfig: { maxOutputTokens: p.maxOutputTokens },
+      });
+      expect(requests[1]?.body).toMatchObject({ contents: [
+        { role: 'user' },
+        modelContent,
+        { role: 'user', parts: [
+          { functionResponse: { name: 'test_tool', response: { output: 'result 1' } } },
+          { functionResponse: { name: 'test_tool', response: { output: 'result 2' } } },
+        ] },
+      ] });
+    } finally {
+      request.mockRestore();
+      lookup.mockRestore();
+      await f.close();
+    }
+  });
+  it('rejects untrusted Vertex endpoints and incomplete tool calls before execution', () => {
+    expect(validateEndpoint({ ...vertexConnection, baseUrl: `${VERTEX_BASE_URL}/` }, []).href).toBe(`${VERTEX_BASE_URL}/`);
+    expect(() => validateEndpoint({ ...vertexConnection, baseUrl: 'https://example.com/v1' }, [])).toThrow('official Google Cloud');
+    expect(() => validateEndpoint({ ...vertexConnection, allowPrivateNetwork: true }, [])).toThrow('public connection');
+    const candidate = { finishReason: 'MAX_TOKENS', content: { role: 'model', parts: [{ functionCall: { name: 'test_tool' } }] } };
+    expect(() => decodeReply(vertexConnection, JSON.stringify({ candidates: [candidate] }))).toThrow('output token budget');
   });
   it('refuses redirects without forwarding a credential and denies metadata/private/admin destinations',async()=>{
     let destinationCalls=0;const dest=await fixture((_q,r)=>{destinationCalls++;r.end('{}');});const src=await fixture((_q,r)=>{r.writeHead(307,{location:dest.baseUrl});r.end();});

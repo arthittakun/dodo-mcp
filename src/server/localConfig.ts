@@ -203,6 +203,8 @@ export async function startLocalConfig(target: Target, port = 21731, info: Local
     requestSessions.set(req, session);
     next();
   });
+  // A 32 KiB JSON file expands when encoded as a string in the owner request.
+  app.post('/api/ai/connection', express.json({ limit: 72 * 1024 }));
   app.use('/api', express.json({ limit: 32 * 1024 }));
 
   registerAIAdmin(app, host, info, ownerSession);

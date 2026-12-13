@@ -20,7 +20,7 @@
 - อ่าน ค้นหา สร้าง แก้ ย้าย ลบไฟล์ พร้อม expected hash, journal และ rollback
 - รันคำสั่ง งานแบบขนาน jobs, Git, TypeScript/JavaScript intelligence, LSP และ task assistance
 - รองรับภาพ เสียง วิดีโอ เบราว์เซอร์ เกม และ workflow ตาม dependency และ permission ที่เจ้าของเปิดใช้
-- สร้างภาพผ่าน OpenAI, Google Gemini หรือ API ภายนอก โดยกรอก provider/URL/key/model ได้เอง ครอป/แบ่ง grid เป็น PNG ที่รักษาความโปร่งใส ลบพื้นหลัง พร้อม video compatibility สำหรับปลายทางที่รองรับ ([Creative Media](docs/CREATIVE_MEDIA.md))
+- สร้างและแก้ภาพผ่าน OpenAI, Google Gemini, Google Cloud Vertex AI หรือ API ภายนอก ครอป/แบ่ง grid เป็น PNG ที่รักษาความโปร่งใส พร้อมลบพื้นหลังและสร้างวิดีโอผ่านปลายทางที่รองรับ ([Creative Media](docs/CREATIVE_MEDIA.md))
 - ทำแอนิเมชันวนลูปในเครื่องด้วย Gift engine โดยไม่ใช้ API: เอฟเฟกต์จากภาพนิ่ง ตัวละครมีโครงพร้อม spring physics และกะพริบตา ประกอบ pose sheet ให้โมเดลสร้างภาพวาดเฟรม (`image_edit`) แบนเนอร์ข้อความไทย และฉากหลายเลเยอร์ ส่งออก GIF/WebP/APNG/WebM/MP4/sprite sheet หรือสติกเกอร์ LINE/Telegram พร้อมคำบรรยายภาษาไทย ตั้งค่าด้วย `dodo-media-setup --install-animation` ([แอนิเมชันในเครื่อง](docs/CREATIVE_MEDIA.md#แอนิเมชันวนลูปในเครื่อง-gift-engine))
 - ตรวจและควบคุมมือถือ Android ผ่าน ADB ได้ตั้งแต่ภาพหน้าจอ/UI/logcat ไปจนถึง input, apps, APK, file transfer และ device-side shell โดยจำกัดเฉพาะ serial ที่เจ้าของอนุญาต ([คู่มือ](docs/ANDROID.md))
 - มี Universal Resource Layer + CAS สำหรับ text/binary/image/audio/video/PDF/ZIP/WASM พร้อม SHA-256, dedup, bounded range/resume และ MCP image/audio blocks
@@ -30,7 +30,7 @@
 - มี owner-reviewed Memory สำหรับ fact/decision/fix/convention ที่ผูก source evidence, retention และ freshness พร้อม learning proposal ที่ไม่ติดตั้งหรือรันเอง
 - มี Runtime Intelligence สำหรับ task ที่ reconnect ได้, process/test/browser evidence แบบ bounded, snapshot freshness และ diagnosis ที่แยก fact/observation/inference
 - มี Advanced Agent Runtime สำหรับ immutable plan, parallel hypotheses, intent locks, guarded snapshots, evidence-backed completion, restart recovery และ owner-reviewed reusable guidance
-- มี AI Providers เจ็ด presets/Custom, profiles, model/tool loop และประวัติ private ผ่าน Local Config ([คู่มือ](docs/AI_PROVIDERS.md))
+- มี AI Providers แปด presets/Custom, profiles, model/tool loop และประวัติ private ผ่าน Local Config ([คู่มือ](docs/AI_PROVIDERS.md))
 - เก็บ API Key แบบ Env ถาวรเฉพาะเครื่องที่รัน DODO ได้บน Windows, Linux และ macOS ใช้ร่วมกันทั้ง Providers, Agents และ Creative Media ([วิธีเก็บคีย์](docs/AI_PROVIDERS.md#credential-และ-endpoint))
 - เขียน/รันหลายโปรเจกต์พร้อมกันด้วย targetProjectId และคิว mutation แยกโปรเจกต์
 - มี DodoBench และ revision-bound release gate สำหรับ retrieval, safe edit, runtime, resource, recovery, security และ fresh package artifact
@@ -43,7 +43,7 @@
 ## เริ่มใช้งาน
 
 ```bash
-npm install -g dodo-mcp@1.11.2
+npm install -g dodo-mcp@1.12.0
 dodo setup --check
 dodo --cli
 ```
@@ -72,9 +72,11 @@ dodo web --local --output-file /absolute/private/path/config-access.json
 
 ### สร้างภาพ ครอป ลบพื้นหลัง และวิดีโอ
 
-เปิด **Local Config → Providers & Profiles → Creative Media → เพิ่ม / แก้ไข Provider สำหรับสร้างภาพ** เลือก OpenAI, Google Gemini หรือ Custom แล้วกรอกชื่อ, รูปแบบ API, Base URL และ key ได้เอง กดบันทึกแล้ว AI เรียกสร้างภาพจากแชตได้เลยโดยไม่ต้องสร้างหรือเลือกโปรเจกต์ และไม่ต้องเปิดสวิตช์งานภาพหรืออนุญาตอัปโหลดเพิ่ม ค่าโมเดลเริ่มต้นของ config/preset ใหม่เป็น **Auto** จึงยังไม่ต้องรู้ Model ID เมื่อบันทึก Custom หน้าเว็บแสดงรายการโมเดลอัตโนมัติหลังเลือก/บันทึก connection และยังพิมพ์ ID เองได้เมื่อโหลดไม่สำเร็จ ค่าโมเดลที่เคยบันทึกเองไม่เปลี่ยน ส่วนครอป `regions`/`grid` ทำในเครื่องโดยไม่ใช้คีย์
+เปิด **Local Config → Providers & Profiles → Creative Media → เพิ่ม / แก้ไข Provider สำหรับสร้างภาพ** เลือก OpenAI, Google Gemini, Google Cloud Vertex AI หรือ Custom แล้วตั้งค่าการเชื่อมต่อ สำหรับ Custom ให้ระบุ Base URL และรูปแบบ API กด **บันทึก Provider สำหรับภาพ** แล้วสั่งสร้างภาพจากแชตได้โดยไม่ต้องเลือกโปรเจกต์ DODO ส่วนครอป `regions`/`grid` ทำในเครื่องโดยไม่ใช้คีย์
 
-เมื่อใช้ **Auto** AI เรียก `creative_models` เพื่อดูรายชื่อจาก API แล้วเลือกโมเดลให้เหมาะกับงาน และส่ง `model` ใน `image_generate`, `image_remove_background` หรือ `video_generate` ได้เองในแต่ละคำขอ โดยไม่เปลี่ยนค่าที่บันทึกไว้ หาก client ไม่ส่งโมเดลหรือส่ง `auto` DODO ยังใช้ค่าเริ่มต้นและตัวเลือกสำรองอัตโนมัติเดิมเพื่อรองรับ client เก่า รายชื่อและคำใบ้จากชื่อโมเดลไม่รับรองความสามารถ ราคา หรือคุณภาพ ผล `creative_job.model` บอก ID ที่ใช้จริง และไม่มีการสลับโมเดลเพื่อส่งงานเสียเงินซ้ำอัตโนมัติ
+**Google Cloud Vertex AI** เลือกใช้ Express API Key หรือ **Service Account JSON** ได้ทั้งใน Creative Media และ AI Providers หากใช้ไฟล์ JSON ให้อัปโหลดผ่าน Local Config ของเจ้าของ DODO ระบบอ่าน Project ID จากไฟล์และตั้ง Location เป็น `global` ให้ เลือกภูมิภาคอื่นได้ตามโมเดลที่ใช้ จากนั้นกดทดสอบการเชื่อมต่อเพื่อตรวจสิทธิ์ด้วย `countTokens` [วิธีตั้งค่า Vertex AI และเก็บข้อมูลรับรอง](docs/AI_PROVIDERS.md#google-cloud-vertex-ai)
+
+เมื่อใช้ **Auto** AI เรียก `creative_models` เพื่อดูรายชื่อจาก provider หรือรายการแนะนำของ DODO สำหรับ Vertex AI แล้วส่ง `model` ที่เหมาะกับงานในแต่ละคำขอโดยไม่เปลี่ยนค่าที่บันทึกไว้ หาก client ไม่ส่งโมเดลหรือส่ง `auto` DODO จะใช้ค่าเริ่มต้นที่ตั้งไว้และเลือกโมเดลภาพที่รู้จักเมื่อค่าเริ่มต้นเป็น Auto ผล `creative_job.model` บอก ID ที่ใช้จริง ระบบส่งงานแต่ละครั้งด้วยโมเดลที่เลือกเพื่อป้องกันการคิดเงินซ้ำ
 
 เมื่อแก้ connection เว้นคีย์ว่างเพื่อคงค่าเดิมได้ถ้า URL/protocol/storage/ชื่อตัวแปร Env ไม่เปลี่ยน การเปลี่ยนค่าใดค่าหนึ่งต้องกรอกคีย์ใหม่ ระบบไม่แสดงคีย์เดิมกลับจาก server และไม่ส่งคีย์เดิมไป endpoint ใหม่ OpenAI-compatible ใช้ Images API ส่วน Gemini native ใช้ Interactions; ขนาด/quality/transparency ขึ้นกับโมเดล ดู [ข้อจำกัดและวิธีเลือก protocol](docs/CREATIVE_MEDIA.md)
 
@@ -601,6 +603,7 @@ dodo desktop allow --app com.google.Chrome --mode control --persist --yes
 - [Release 1.6.0: Image Auto และ temporary download links](docs/RELEASE_1.6.0.md)
 - [Release 1.7.0: Env API Key ถาวรบนเครื่องเซิร์ฟเวอร์](docs/RELEASE_1.7.0.md)
 - [Release 1.8.0: สร้างภาพและวิดีโอจากแชตโดยไม่ต้องมีโปรเจกต์](docs/RELEASE_1.8.0.md)
+- [Release 1.12.0 — Google Cloud Vertex AI](docs/RELEASE_1.12.0.md)
 - [Release 1.11.2: Windows startup during state upgrades](docs/RELEASE_1.11.2.md)
 - [Release 1.11.1: Animation and image-edit release checks](docs/RELEASE_1.11.1.md)
 - [Release 1.11.0: Local animation studio and reference image edits](docs/RELEASE_1.11.0.md)

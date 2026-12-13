@@ -2,24 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { describe, expect, it } from 'vitest';
+import { PRESETS } from '../../src/services/ai/contracts.js';
 import { CREATIVE_MEDIA_DEFAULTS, CREATIVE_IMAGE_PRESETS, CreativeSettingsInput } from '../../src/services/multimodal/creativeSettings.js';
 
 const executablePath = process.env['DODO_TEST_CHROMIUM_EXECUTABLE'] ?? chromium.executablePath();
-interface Connection { id: string; name: string; provider: string; protocol: string; baseUrl: string; enabled: boolean; credentialPresent: boolean; credentialStorage: string; credentialEnvVar?: string; allowPrivateNetwork: boolean }
+interface Connection { id: string; name: string; provider: string; protocol: string; baseUrl: string; enabled: boolean; credentialPresent: boolean; credentialStorage: string; credentialEnvVar?: string; allowPrivateNetwork: boolean; vertexAuth?: 'service-account'; vertexProjectId?: string; vertexLocation?: string }
 interface FixtureOptions {
   connections?: Connection[];
   media?: Record<string, unknown>;
   projects?: Array<{ projectId: string; displayName: string; available: boolean }>;
   credentialStorageOptions?: Array<{ id: string; available: boolean }>;
   existingEnvVars?: string[];
-  models?: (connectionId: string) => Promise<{ data?: Array<{ id: string }>; status?: number; error?: string }>;
+  models?: (connectionId: string) => Promise<{ data?: Array<{ id: string; mediaHint?: 'image' | 'unknown' }>; source?: 'catalog'; status?: number; error?: string }>;
   failMediaSave?: boolean;
   jobs?: Array<{ jobId: string; kind: string; model: string; status: string; progress: number; createdAt: number; note: string; error?: string; diagnostics?: Record<string, unknown> }>;
 }
 
 async function fixture(options: FixtureOptions = {}) {
   const browser = await chromium.launch({ headless: true, executablePath }), page = await browser.newPage();
-  const state = { presets: [], connections: options.connections ?? [] as Connection[], credentialStorageOptions: options.credentialStorageOptions, profiles: [], permissions: [], projects: options.projects ?? [{ projectId: 'prj_fixture0001', displayName: 'Media fixture', available: true }], runs: [], accessMode: 'personal', media: { ...CreativeSettingsInput.parse(options.media ?? {}), revision: 0 }, mediaDefaults: CREATIVE_MEDIA_DEFAULTS, mediaPresets: CREATIVE_IMAGE_PRESETS };
+  const state = { presets: PRESETS, connections: options.connections ?? [] as Connection[], credentialStorageOptions: options.credentialStorageOptions, profiles: [], permissions: [], projects: options.projects ?? [{ projectId: 'prj_fixture0001', displayName: 'Media fixture', available: true }], runs: [], accessMode: 'personal', media: { ...CreativeSettingsInput.parse(options.media ?? {}), revision: 0 }, mediaDefaults: CREATIVE_MEDIA_DEFAULTS, mediaPresets: CREATIVE_IMAGE_PRESETS };
   const requests: Array<{ path: string; body?: Record<string, unknown> }> = [], errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('https://owner-fixture.invalid/**', async route => {
@@ -33,6 +34,13 @@ async function fixture(options: FixtureOptions = {}) {
       const c = body!['connection'] as Omit<Connection, 'id' | 'credentialPresent'> & { id?: string };
       const previous = state.connections.find(value => value.id === c.id);
       const connection: Connection = { ...c, id: c.id ?? `ai_fixture000${state.connections.length + 1}`, credentialPresent: Boolean(body!['apiKey']) || previous?.credentialPresent === true || options.existingEnvVars?.includes(c.credentialEnvVar ?? '') === true };
+      if(c.vertexAuth === 'service-account'){
+        const json = body!['serviceAccountJson'];
+        if (typeof json === 'string') {
+          connection.vertexProjectId = (JSON.parse(json) as {project_id: string}).project_id;
+          connection.credentialPresent = true;
+        } else if (previous?.vertexProjectId) connection.vertexProjectId = previous.vertexProjectId;
+      }
       if (connection.credentialStorage === 'env' && !connection.credentialEnvVar) connection.credentialEnvVar = `DODO_AI_KEY_${connection.id.toUpperCase()}`;
       if (previous) state.connections.splice(state.connections.indexOf(previous), 1, connection); else state.connections.push(connection);
       data = connection;
@@ -42,13 +50,16 @@ async function fixture(options: FixtureOptions = {}) {
       const { revision: _savedRevision, ...previousMedia } = state.media; state.media = { ...CreativeSettingsInput.parse({ ...previousMedia, ...patch }), revision: state.media.revision + 1 }; data = state.media;
     }
     else if (url.pathname === '/api/ai/media/status') data = { available: !!state.media.connectionId, blockers: state.media.connectionId ? [] : ['connection_missing'] };
-    else if (url.pathname === '/api/ai/media/check') data = { checkedAt: Date.now(), latencyMs: 7, modelCount: 2, truncated: false, inferenceTested: false, billingVerified: false };
+    else if (url.pathname === '/api/ai/media/check') {
+      const vertex = state.connections.some(connection => connection.id === body!['connectionId'] && connection.protocol === 'vertex');
+      data = { checkedAt: Date.now(), latencyMs: 7, modelCount: 2, truncated: false, inferenceTested: false, billingVerified: false, ...(vertex ? { source: 'catalog' } : {}) };
+    }
     else if (url.pathname === '/api/ai/media/jobs') data = { jobs: options.jobs ?? [], nextCursor: null };
     else if (/^\/api\/ai\/media\/jobs\/[^/]+\/control$/.test(url.pathname)) data = { jobId: url.pathname.split('/').at(-2), status: body!['action'] === 'retry_save' ? 'completed' : 'stopped' };
     else if (url.pathname === '/api/ai/models' || url.pathname === '/api/ai/models/page') {
       const response = options.models ? await options.models(String(body!['connectionId'])) : { data: [{ id: 'fixture-image-a' }, { id: 'fixture-image-b' }] };
       if (response.error) { await route.fulfill({ status: response.status ?? 400, contentType: 'application/json', body: JSON.stringify({ ok: false, error: response.error }) }); return; }
-      data = url.pathname.endsWith('/page') ? { models: response.data ?? [], truncated: false, pages: 1, rejectedIds: 0 } : response.data ?? [];
+      data = url.pathname.endsWith('/page') ? { models: response.data ?? [], truncated: false, pages: response.source === 'catalog' ? 0 : 1, rejectedIds: 0, source: response.source } : response.data ?? [];
     }
     else throw new Error(`unexpected route ${url.pathname}`);
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, data }) });
@@ -238,6 +249,148 @@ describe.skipIf(!fs.existsSync(executablePath))('creative media owner UI', () =>
       await expect.poll(() => state.media.connectionId).toBe('ai_fixture0002');
       expect(state.connections[1]).toMatchObject({ provider: 'openai', protocol: 'gemini' });
       await expect.poll(() => panel.locator('select[name=mediaConnection]').inputValue()).toBe('ai_fixture0002');
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  });
+
+  it('configures Vertex Express and distinguishes the model catalog from its API key test', async () => {
+    const baseUrl = 'https://aiplatform.googleapis.com/v1';
+    const imageModel = 'gemini-3.1-flash-image';
+    const textModel = 'gemini-2.5-pro';
+    const key = 'synthetic-vertex-ui-credential';
+    const { browser, page, panel, state, requests, errors } = await fixture({
+      models: async () => ({ source: 'catalog', data: [{ id: imageModel, mediaHint: 'image' }, { id: textModel, mediaHint: 'unknown' }] }),
+    });
+    const general = page.locator('#wb-body > section').filter({ has: page.getByRole('heading', { name: 'AI Providers', exact: true }) });
+    try {
+      await general.locator('select[name=provider]').selectOption('vertex');
+      expect(await general.locator('select[name=protocol]').inputValue()).toBe('vertex');
+      expect(await general.locator('input[name=baseUrl]').inputValue()).toBe(baseUrl);
+      expect(await general.locator('input[name=baseUrl]').isEditable()).toBe(false);
+      expect(await general.locator('input[name=private]').isDisabled()).toBe(true);
+
+      await panel.locator('summary').click();
+      await panel.locator('input[name=mediaPrivateNetwork]').check();
+      await panel.locator('select[name=mediaProviderPreset]').selectOption('vertex');
+      expect(await panel.locator('select[name=mediaProtocol]').inputValue()).toBe('vertex');
+      expect(await panel.locator('input[name=mediaBaseUrl]').inputValue()).toBe(baseUrl);
+      expect(await panel.locator('input[name=mediaBaseUrl]').isEditable()).toBe(false);
+      expect(await panel.locator('input[name=mediaPrivateNetwork]').isDisabled()).toBe(true);
+      expect(await panel.locator('input[name=mediaPrivateNetwork]').isChecked()).toBe(false);
+      expect(await panel.locator('input[name=mediaProviderModel]').inputValue()).toBe('auto');
+      await panel.locator('input[name=mediaApiKey]').fill(key);
+      await panel.getByRole('button', { name: 'บันทึก Provider สำหรับภาพ', exact: true }).click();
+
+      await expect.poll(() => panel.locator('select[name=mediaConnection]').inputValue()).toBe('ai_fixture0001');
+      expect(state.connections[0]).toMatchObject({ provider: 'vertex', protocol: 'vertex', baseUrl, allowPrivateNetwork: false });
+      expect(state.media).toMatchObject({ imageModel: 'auto', videoEnabled: false });
+      expect(await panel.locator('input[name=mediaVideoEnabled]').isDisabled()).toBe(true);
+      await expect.poll(() => panel.locator(`select[name=mediaModelPicker] option[value="${imageModel}"]`).count()).toBe(1);
+      expect(await panel.locator(`select[name=mediaModelPicker] option[value="${textModel}"]`).count()).toBe(0);
+      expect(await panel.textContent()).toContain('รายการแนะนำ Vertex AI');
+      expect(requests.some(request => request.path === '/api/ai/media/check')).toBe(false);
+
+      const vertexCard = page.locator('#wb-body > section').filter({ has: page.getByRole('heading', { name: 'Google Cloud Vertex AI', exact: true }) });
+      await vertexCard.getByRole('button', { name: 'โหลดรายชื่อโมเดล', exact: true }).click();
+      await expect.poll(() => vertexCard.textContent()).toContain('รายการแนะนำ Vertex AI');
+      expect(await vertexCard.textContent()).toContain(textModel);
+      expect(await vertexCard.textContent()).not.toContain('credential ใช้ได้');
+      await panel.getByRole('button', { name: 'ทดสอบการเชื่อมต่อ (ไม่สร้างภาพ)', exact: true }).click();
+      await expect.poll(() => panel.textContent()).toContain('ยืนยันคีย์ผ่าน Vertex AI countTokens');
+      expect(requests.filter(request => request.path === '/api/ai/media/check')).toHaveLength(1);
+      expect(JSON.stringify(state)).not.toContain(key);
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  });
+
+  it('imports a Vertex service account only at save time and edits its region without resending secrets', async () => {
+    const { browser, page, panel, state, requests, errors } = await fixture({
+      credentialStorageOptions: [{ id: 'session', available: true }, { id: 'env', available: true }],
+    });
+    const saves = () => requests.filter(request => request.path === '/api/ai/connection');
+    const json = JSON.stringify({ type: 'service_account', project_id: 'fixture-vertex', client_email: 'test@example.invalid', private_key: 'synthetic-upload-fixture' });
+    const upload = { name: 'fixture.json', mimeType: 'application/json', buffer: Buffer.from('\uFEFF' + json) };
+    const general = page.locator('#wb-body > section').filter({ has: page.getByRole('heading', { name: 'AI Providers', exact: true }) });
+    try {
+      await panel.locator('summary').click();
+      await panel.locator('select[name=mediaProviderPreset]').selectOption('vertex');
+      const mode = panel.locator('select[name=mediaVertexAuth]');
+      expect(await mode.inputValue()).toBe('express');
+      await panel.locator('input[name=mediaApiKey]').fill('earlier-api-key');
+      await mode.selectOption('service-account');
+      const file = panel.locator('input[name=mediaServiceAccountJson]');
+      const project = panel.locator('input[name=mediaVertexProjectId]');
+      expect(await project.isEditable()).toBe(false);
+      expect(await panel.locator('input[name=mediaApiKey]').isVisible()).toBe(false);
+      expect(await panel.locator('input[name=mediaCredentialEnvVar]').isVisible()).toBe(false);
+      expect(await panel.locator('input[name=mediaVertexLocation]').inputValue()).toBe('global');
+      await file.setInputFiles(upload);
+      await expect.poll(() => project.inputValue()).toBe('fixture-vertex');
+      expect(saves()).toHaveLength(0);
+      await panel.getByRole('button', { name: 'บันทึก Provider สำหรับภาพ', exact: true }).click();
+      await expect.poll(() => state.media.connectionId).toBe('ai_fixture0001');
+      expect(saves()[0]?.body).toMatchObject({ serviceAccountJson: json, connection: { provider: 'vertex', protocol: 'vertex', vertexAuth: 'service-account', credentialStorage: 'env', vertexLocation: 'global', allowPrivateNetwork: false } });
+      expect(saves()[0]?.body).not.toHaveProperty('apiKey');
+      expect(saves()[0]?.body?.['connection']).not.toHaveProperty('credentialEnvVar');
+      expect(saves()[0]?.body?.['connection']).not.toHaveProperty('vertexProjectId');
+      expect(state.media.imageModel).toBe('auto');
+      await panel.getByRole('button', { name: 'แก้ไข connection ที่เลือก' }).click();
+      expect(await mode.inputValue()).toBe('service-account');
+      expect(await project.inputValue()).toBe('fixture-vertex');
+      expect(await file.inputValue()).toBe('');
+      await panel.locator('input[name=mediaVertexLocation]').fill('europe-west4');
+      await panel.getByRole('button', { name: 'บันทึก Provider สำหรับภาพ', exact: true }).click();
+      await expect.poll(() => state.connections[0]?.vertexLocation).toBe('europe-west4');
+      expect(saves()[1]?.body).not.toHaveProperty('serviceAccountJson');
+
+      await page.getByRole('button', { name: 'แก้ไข', exact: true }).click();
+      expect(await general.locator('select[name=vertexAuth]').inputValue()).toBe('service-account');
+      expect(await general.locator('input[name=vertexLocation]').inputValue()).toBe('europe-west4');
+      await general.locator('select[name=storage]').selectOption('session');
+      const save = general.getByRole('button', { name: 'บันทึก connection', exact: true });
+      await save.click();
+      await expect.poll(() => page.locator('#wb-notice').textContent()).toContain('เลือกไฟล์ Service Account JSON');
+      expect(saves()).toHaveLength(2);
+      await general.locator('input[name=serviceAccountJson]').setInputFiles(upload);
+      await save.click();
+      await expect.poll(() => state.connections[0]?.credentialStorage).toBe('session');
+      expect(saves()[2]?.body).toMatchObject({ serviceAccountJson: json, connection: { id: 'ai_fixture0001', vertexAuth: 'service-account', vertexLocation: 'europe-west4' } });
+      const browserState = await page.evaluate('JSON.stringify({local:{...localStorage},session:{...sessionStorage},body:document.body.innerHTML})');
+      for (const secret of ['earlier-api-key', 'synthetic-upload-fixture', 'test@example.invalid']) {
+        expect(browserState).not.toContain(secret);
+        expect(JSON.stringify(state)).not.toContain(secret);
+        expect(requests.filter(request => JSON.stringify(request).includes(secret)).every(request => request.path === '/api/ai/connection')).toBe(true);
+      }
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  });
+
+  it('rejects invalid service account files locally and clears the selected file when changing authentication', async () => {
+    const { browser, page, panel, requests, errors } = await fixture();
+    try {
+      await panel.locator('summary').click();
+      await panel.locator('select[name=mediaProviderPreset]').selectOption('vertex');
+      const mode = panel.locator('select[name=mediaVertexAuth]');
+      const file = panel.locator('input[name=mediaServiceAccountJson]');
+      await mode.selectOption('service-account');
+      const save = panel.getByRole('button', { name: 'บันทึก Provider สำหรับภาพ', exact: true });
+      for(const buffer of [Buffer.from('invalid-synthetic-content'), Buffer.alloc(32*1024+1)]){
+        await file.setInputFiles({ name: 'invalid.json', mimeType: 'application/json', buffer });
+        await save.click();
+        await expect.poll(() => page.locator('#wb-notice').textContent()).toContain('Service Account JSON');
+      }
+      expect(await page.locator('body').textContent()).not.toContain('invalid-synthetic-content');
+      await mode.selectOption('express');
+      expect(await file.inputValue()).toBe('');
+      expect(await file.isVisible()).toBe(false);
+      expect(await panel.locator('input[name=mediaApiKey]').inputValue()).toBe('');
+      await mode.selectOption('service-account');
+      await file.setInputFiles({ name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('invalid-synthetic-content') });
+      await panel.locator('select[name=mediaProviderPreset]').selectOption('openai');
+      expect(await mode.isVisible()).toBe(false);
+      expect(await file.inputValue()).toBe('');
+      expect(await panel.locator('input[name=mediaBaseUrl]').inputValue()).toBe('https://api.openai.com/v1');
+      expect(requests.filter(request => request.path === '/api/ai/connection')).toHaveLength(0);
       expect(errors).toEqual([]);
     } finally { await browser.close(); }
   });

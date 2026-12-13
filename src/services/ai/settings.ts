@@ -8,9 +8,12 @@ import { defaultEnvVariable, validateEnvVariable } from './envCredentials.js';
 import { AILimits, PRESETS, ProviderInput, ProfileInput, ProjectAIInput, type Provider, type Profile, type ProjectAI } from './contracts.js';
 import { validateEndpoint, providerRequest, waitForProvider } from './network.js';
 import { generate } from './adapters.js';
+import { normalizeVertexModel, vertexCatalog, vertexModelAction, VERTEX_BASE_URL, VERTEX_IMAGE_MODELS } from './vertex.js';
+import { isVertexCredential, parseVertexServiceAccount, VertexAccessTokens } from './vertexServiceAccount.js';
 import { CREATIVE_IMAGE_PRESETS, CREATIVE_MEDIA_DEFAULTS, CreativeModelId, CreativeSettingsInput, CreativeSettingsPatchInput, isCreativeConnection, supportsCreativeVideoConnection, type CreativeSettings } from '../multimodal/creativeSettings.js';
 export class AISettings {
   readonly credentials: AICredentials;
+  private readonly vertexTokens = new VertexAccessTokens();
   private readonly persistentEnvAvailable: boolean;
   private readonly users = new Map<string, number>();
   private readonly editing = new Set<string>();
@@ -32,8 +35,15 @@ export class AISettings {
   get<T>(kind: string, id: string): T | undefined { const r = this.store.db.prepare('SELECT payload FROM ai_settings WHERE kind=? AND id=?').get(kind, id) as { payload: string } | undefined; return r ? JSON.parse(r.payload) as T : undefined; }
   put(kind: string, id: string, payload: unknown): void { this.store.db.prepare('INSERT INTO ai_settings VALUES (?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at').run(kind, id, JSON.stringify(payload), Date.now()); }
   private credentialUpdatePending(id: string): boolean { return this.store.db.prepare("SELECT 1 FROM ai_settings WHERE kind='credential-update' AND id=?").get(id) !== undefined; }
-  private credentialConfiguration(c: Provider): string { return digestOf({ id: c.id, baseUrl: c.baseUrl, protocol: c.protocol, storage: c.credentialStorage, envVar: c.credentialEnvVar ?? null }); }
-  private credentialReentryRequired(): DodoError { return new DodoError('AUTH_REQUIRED', 'provider credentials need to be entered again before this connection can be used', { recovery: 'Edit the connection, confirm its settings and enter its API key again' }); }
+  close(): void {
+    this.vertexTokens.clear();
+    this.credentials.close();
+  }
+  private credentialConfiguration(c: Provider): string {
+    return digestOf({ id: c.id, baseUrl: c.baseUrl, protocol: c.protocol, storage: c.credentialStorage, envVar: c.credentialEnvVar ?? null,
+      ...(c.vertexAuth ? { auth: c.vertexAuth, project: c.vertexProjectId, location: c.vertexLocation } : {}) });
+  }
+  private credentialReentryRequired(): DodoError { return new DodoError('AUTH_REQUIRED', 'provider credentials need to be entered again before this connection can be used', { recovery: 'Edit the connection, confirm its settings and enter its API key again or upload its Service Account JSON' }); }
   limits() { return AILimits.parse(this.get('settings','limits') ?? {}); }
   saveLimits(raw: unknown) { const value = AILimits.parse(raw); this.put('settings','limits',value); return value; }
   media(): CreativeSettings {
@@ -50,8 +60,11 @@ export class AISettings {
       const value = CreativeSettingsInput.parse({ ...saved, ...patch, ...(patch.connectionId === null ? { videoEnabled: false, enabled: false } : {}) });
       if (value.enabled || value.connectionId || value.videoEnabled) {
         const connection = value.connectionId ? this.get<Provider>('connection', value.connectionId) : undefined;
-        if (!connection || !isCreativeConnection(connection)) throw new DodoError('INVALID_INPUT', 'select an enabled image connection using OpenAI-compatible Images or Gemini Interactions');
-        if (value.videoEnabled && !supportsCreativeVideoConnection(connection)) throw new DodoError('NOT_SUPPORTED', 'compatibility video requires an OpenAI-compatible video protocol; the official OpenAI Videos API is retired');
+        if (!connection || !isCreativeConnection(connection)) throw new DodoError('INVALID_INPUT', 'select an enabled image connection using OpenAI-compatible Images, Gemini or Vertex AI');
+        if (value.videoEnabled && !supportsCreativeVideoConnection(connection)) throw new DodoError('NOT_SUPPORTED', connection.protocol === 'vertex'
+          ? 'select an OpenAI-compatible video provider for video operations'
+          : 'compatibility video requires an OpenAI-compatible video protocol; the official OpenAI Videos API is retired');
+        if (connection.protocol === 'vertex') value.imageModel = value.imageModel.toLowerCase() === 'auto' ? 'auto' : normalizeVertexModel(value.imageModel);
       }
       const normalized = { ...value, enabled: Boolean(value.connectionId), allowImageUpload: true, projectIds: [] };
       const changedFields = Object.keys(normalized).filter(field => digestOf(normalized[field as keyof typeof normalized]) !== digestOf(saved[field as keyof typeof saved]));
@@ -69,7 +82,7 @@ export class AISettings {
     const present = c.credentialStorage === 'session' ? this.credentials.hasSession(c.id)
       : c.credentialStorage === 'env' ? Boolean(binding && this.credentials.hasEnv(c.id, c.credentialEnvVar, binding.fingerprint))
         : process.platform === 'darwin' && this.get('credential', c.id) === true;
-    const needsReentry = this.credentialUpdatePending(c.id) || (binding !== undefined && binding.configuration !== this.credentialConfiguration(c)) || (c.credentialStorage === 'env' && !present);
+    const needsReentry = this.credentialUpdatePending(c.id) || (binding !== undefined && binding.configuration !== this.credentialConfiguration(c)) || (c.credentialStorage === 'env' && !present) || (c.vertexAuth !== undefined && !binding);
     return { present: !needsReentry && present, needsReentry };
   }
   state() {
@@ -79,30 +92,49 @@ export class AISettings {
     });
     return { presets: PRESETS, connections, credentialStorageOptions: [{ id: 'session', available: true }, { id: 'env', available: this.persistentEnvAvailable }, { id: 'keychain', available: process.platform === 'darwin' }], metadata: this.list('metadata'), probes: this.list('probe'), profiles: this.list<Profile>('profile'), permissions: this.list<ProjectAI>('project'), limits: this.limits(), media: this.media(), mediaDefaults: CREATIVE_MEDIA_DEFAULTS, mediaPresets: CREATIVE_IMAGE_PRESETS };
   }
-  async saveConnection(raw: unknown, key?: string): Promise<Provider> {
+  async saveConnection(raw: unknown, key?: string, serviceAccountJson?: string): Promise<Provider> {
     const input = ProviderInput.parse(raw); const { credentialEnvVar, ...fields } = input;
     const id = input.id ?? newId('ai');
     const c: Provider = { ...fields, id, ...(input.credentialStorage === 'env' ? { credentialEnvVar: validateEnvVariable(credentialEnvVar ?? defaultEnvVariable(id)) } : {}) };
     const done = this.edit(c.id);
     let credentialUpdating = false;
     try {
+    const previous = this.get<Provider>('connection', c.id);
+    if (c.vertexAuth === 'service-account') {
+      if (c.protocol !== 'vertex' || key !== undefined || (credentialEnvVar && credentialEnvVar !== defaultEnvVariable(id))) {
+        throw new DodoError('INVALID_INPUT', 'Vertex service accounts require a JSON upload and dedicated storage');
+      }
+      const account = serviceAccountJson === undefined ? undefined : parseVertexServiceAccount(serviceAccountJson);
+      const projectId = account?.projectId ?? previous?.vertexProjectId;
+      if (!projectId || (!account && previous?.vertexAuth !== 'service-account')) throw new DodoError('AUTH_REQUIRED', 'upload a Vertex AI Service Account JSON file');
+      if (c.vertexProjectId !== undefined && c.vertexProjectId !== projectId) throw new DodoError('INVALID_INPUT', 'Vertex AI project must match the uploaded service account');
+      c.vertexProjectId = projectId;
+      c.vertexLocation ??= previous?.vertexLocation ?? 'global';
+      key = account?.credential;
+    } else if (serviceAccountJson !== undefined || (key && isVertexCredential(key))) {
+      throw new DodoError('INVALID_INPUT', 'select Vertex AI Service Account authentication to upload a JSON credential');
+    }
     validateEndpoint(c, this.ports);
+    if (c.protocol === 'vertex') c.baseUrl = VERTEX_BASE_URL;
     const media = this.media();
     if (media.enabled && media.connectionId === c.id && !isCreativeConnection(c)) throw new DodoError('CONFLICT', 'disable creative media or select another connection before disabling/changing this provider protocol');
     if (media.videoEnabled && media.connectionId === c.id && !supportsCreativeVideoConnection(c)) throw new DodoError('CONFLICT', 'disable compatibility video before changing to a connection without video support');
-    const previous = this.get<Provider>('connection', c.id);
     if (this.credentialUpdatePending(c.id) && !key) throw this.credentialReentryRequired();
-    if (previous && (previous.baseUrl !== c.baseUrl || previous.protocol !== c.protocol || previous.credentialStorage !== c.credentialStorage || previous.credentialEnvVar !== c.credentialEnvVar) && !key) throw new DodoError('INVALID_INPUT', 'endpoint/protocol/storage/Env reference change requires entering credentials again; old keys are never forwarded');
+    if (previous && (previous.baseUrl !== c.baseUrl || previous.protocol !== c.protocol || previous.vertexAuth !== c.vertexAuth || previous.credentialStorage !== c.credentialStorage || previous.credentialEnvVar !== c.credentialEnvVar) && !key) throw new DodoError('INVALID_INPUT', 'endpoint/protocol/storage/Env reference change requires entering credentials again; old keys are never forwarded');
     let confirmedKey: string | undefined;
-    if (!key && c.credentialStorage === 'env' && c.enabled) {
+    if (!key && previous && c.vertexAuth) {
+      // A location change can reuse the same verified Google project credential.
+      confirmedKey = await this.storedCredential(previous, true);
+    } else if (!key && c.credentialStorage === 'env' && c.enabled) {
       confirmedKey = await this.credentials.get(c.id, c.credentialStorage, c.credentialEnvVar);
-      if (!confirmedKey) throw new DodoError('AUTH_REQUIRED', 'enter an API key to save permanently, or name an existing server environment variable');
+      if (!confirmedKey || isVertexCredential(confirmedKey)) throw new DodoError('AUTH_REQUIRED', 'enter an API key to save permanently, or name an existing server environment variable');
     }
     if (key) {
       // Commit the quarantine before touching an external credential store. A crash
       // or later metadata failure must never pair the new key with the old URL.
       this.put('credential-update', c.id, { storage: c.credentialStorage, ...(c.credentialEnvVar ? { envVar: c.credentialEnvVar } : {}) });
       credentialUpdating = true;
+      this.vertexTokens.invalidate(c.id);
       await this.credentials.set(c.id, c.credentialStorage, key, c.credentialEnvVar); confirmedKey = key;
     }
     this.store.db.transaction(() => {
@@ -118,7 +150,12 @@ export class AISettings {
     } catch (error) { if (credentialUpdating) throw this.credentialReentryRequired(); throw error; }
     finally { done(); }
   }
-  saveProfile(raw: unknown): Profile { const v = ProfileInput.parse(raw); if (!this.get('connection', v.connectionId)) throw new DodoError('NOT_FOUND', 'unknown provider connection'); const p = { ...v, id: v.id ?? newId('profile') }; this.put('profile', p.id, p); return p; }
+  saveProfile(raw: unknown): Profile {
+    const v = ProfileInput.parse(raw), connection = this.get<Provider>('connection', v.connectionId);
+    if (!connection) throw new DodoError('NOT_FOUND', 'unknown provider connection');
+    const p = { ...v, id: v.id ?? newId('profile'), model: connection.protocol === 'vertex' ? normalizeVertexModel(v.model) : v.model };
+    this.put('profile', p.id, p); return p;
+  }
   savePermission(raw: unknown): ProjectAI { const p = ProjectAIInput.parse(raw); for (const id of p.profileIds) if (!this.get('profile', id)) throw new DodoError('NOT_FOUND', 'unknown profile'); this.put('project', p.projectId, p); return p; }
   async remove(kind: 'connection' | 'profile', id: string): Promise<void> {
     const done = kind === 'connection' ? this.edit(id) : () => undefined;
@@ -128,6 +165,7 @@ export class AISettings {
       if (this.list<Profile>('profile').some(p => p.connectionId === id)) throw new DodoError('CONFLICT', 'remove profiles using this connection first');
       const c = this.get<Provider>('connection', id);
       const pending = this.get<{ storage?: CredentialStorage; envVar?: string }>('credential-update', id);
+      this.vertexTokens.invalidate(id);
       if (c?.credentialStorage === 'env' || pending?.storage === 'env') await this.credentials.deleteOwnedEnv(id);
       if (c && c.credentialStorage !== 'env' && this.get('credential', id)) await this.credentials.delete(id, c.credentialStorage, c.credentialEnvVar);
       if (pending?.storage && pending.storage !== 'env' && (!c || pending.storage !== c.credentialStorage)) await this.credentials.delete(id, pending.storage, pending.envVar);
@@ -143,26 +181,51 @@ export class AISettings {
     } finally { done(); }
   }
   connection(id: string): Provider { if (this.credentialUpdatePending(id)) throw this.credentialReentryRequired(); const c = this.get<Provider>('connection', id); if (!c?.enabled) throw new DodoError('NOT_SUPPORTED', 'provider connection is missing or disabled'); return c; }
-  assertCredential(connection: Provider, key: string): void {
-    if (digestOf(this.connection(connection.id)) !== digestOf(connection)) throw this.credentialReentryRequired();
+  private credentialBinding(connection: Provider, editing = false) {
+    const current = editing ? this.get<Provider>('connection', connection.id) : this.connection(connection.id);
+    if (!current || digestOf(current) !== digestOf(connection)) throw this.credentialReentryRequired();
     const binding = this.get<{ fingerprint: string; configuration: string }>('credential-binding', connection.id);
-    if (connection.credentialStorage === 'env' && !binding) throw this.credentialReentryRequired();
-    if (binding && (binding.fingerprint !== sha256Bytes(key) || binding.configuration !== this.credentialConfiguration(connection))) throw this.credentialReentryRequired();
+    if ((connection.credentialStorage === 'env' || connection.vertexAuth) && !binding) throw this.credentialReentryRequired();
+    if (binding && binding.configuration !== this.credentialConfiguration(connection)) throw this.credentialReentryRequired();
+    return binding;
+  }
+  assertCredential(connection: Provider, key: string): void {
+    const binding = this.credentialBinding(connection);
+    if (connection.vertexAuth) {
+      if (!binding || !connection.vertexProjectId || !this.vertexTokens.matches(connection.id, connection.vertexProjectId, binding.fingerprint, key)) throw this.credentialReentryRequired();
+    } else if (isVertexCredential(key) || (binding && binding.fingerprint !== sha256Bytes(key))) throw this.credentialReentryRequired();
+  }
+  private async storedCredential(connection: Provider, editing = false): Promise<string> {
+    const key = await this.credentials.get(connection.id, connection.credentialStorage, connection.credentialEnvVar);
+    const binding = this.credentialBinding(connection, editing);
+    if (Boolean(connection.vertexAuth) !== isVertexCredential(key) || (binding && binding.fingerprint !== sha256Bytes(key))) throw this.credentialReentryRequired();
+    return key;
   }
   async credential(connection: Provider): Promise<string> {
-    const key = await this.credentials.get(connection.id, connection.credentialStorage, connection.credentialEnvVar);
-    this.assertCredential(connection, key); return key;
+    const key = await this.storedCredential(connection);
+    if (!connection.vertexAuth) return key;
+    validateEndpoint(connection, this.ports);
+    const token = await this.vertexTokens.get(connection.id, connection.vertexProjectId!, key);
+    this.assertCredential(connection, token);
+    return token;
   }
   async models(id: string, options: { signal?: AbortSignal | undefined; beforeSend?: (() => void) | undefined } = {}) {
     return (await this.modelsPage(id, options)).models;
   }
-  /** Collect bounded provider pages without changing or inventing model IDs. */
+  /** Collect bounded provider pages, or use the documented Vertex AI catalog. */
   async modelsPage(id: string, options: { signal?: AbortSignal | undefined; beforeSend?: (() => void) | undefined } = {}) {
     const release = this.lease(id), controller = new AbortController();
     const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
     const timeout = setTimeout(() => controller.abort(), 15000); timeout.unref();
     try {
-      const c = this.connection(id), key = await waitForProvider(this.credential(c), signal);
+      const c = this.connection(id);
+      if (c.protocol === 'vertex') {
+        validateEndpoint(c, this.ports);
+        if (signal.aborted) throw new DodoError('NOT_SUPPORTED', 'model listing was canceled');
+        options.beforeSend?.();
+        return { models: vertexCatalog(c), source: 'catalog' as const, truncated: false, pages: 0, rejectedIds: 0, nextCursor: null, note: 'Vertex AI model suggestions. Check credentials and model availability for your account and location separately.' };
+      }
+      const key = await waitForProvider(this.credential(c), signal);
       const models: Array<{ id: string }> = [], seen = new Set<string>(), cursors = new Set<string>();
       let suffix = c.protocol === 'ollama' ? 'tags' : 'models', pages = 0, totalBytes = 0, truncated = false, rejectedIds = 0;
       for (; pages < 10; ) {
@@ -203,8 +266,35 @@ export class AISettings {
     } finally { clearTimeout(timeout); release(); }
   }
   async checkMediaConnection(id: string) {
-    const startedAt = Date.now(), credential = this.credentialState(id), result = await this.modelsPage(id);
+    const startedAt = Date.now(), credential = this.credentialState(id), connection = this.connection(id);
+    if (connection.protocol === 'vertex') {
+      await this.checkVertexKey(connection);
+      return { checkedAt: Date.now(), latencyMs: Date.now() - startedAt, credentialPresent: true, modelCount: vertexCatalog(connection).length, source: 'catalog' as const, truncated: false, providerPages: 0, inferenceTested: false as const, billingVerified: false as const, note: `Vertex AI accepted a synthetic token count on ${VERTEX_IMAGE_MODELS[0]}. Model suggestions come from the catalog. Image generation, access to other models and billing were not tested.` };
+    }
+    const result = await this.modelsPage(id);
     return { checkedAt: Date.now(), latencyMs: Date.now() - startedAt, credentialPresent: credential.present, modelCount: result.models.length, truncated: result.truncated, providerPages: result.pages, inferenceTested: false as const, billingVerified: false as const, note: 'Authenticated model metadata only. No image was generated; image/video capability, account credits and inference success are not verified.' };
+  }
+  private async checkVertexKey(connection: Provider): Promise<void> {
+    const release = this.lease(connection.id);
+    const signal = AbortSignal.timeout(15000);
+    try {
+      const key = await waitForProvider(this.credential(connection), signal);
+      if (!key) throw new DodoError('AUTH_REQUIRED', 'configure Vertex AI credentials');
+      const response = await providerRequest(connection, vertexModelAction(VERTEX_IMAGE_MODELS[0], 'countTokens'), key,
+        { contents: [{ role: 'user', parts: [{ text: 'DODO connection check' }] }] },
+        this.ports, signal, undefined, () => this.assertCredential(connection, key));
+      if (response.text.includes(key)) throw new DodoError('FORBIDDEN', 'provider echoed credentials; response discarded');
+      if (response.status === 401 || response.status === 403 || (response.status === 400 && response.text.includes('"API_KEY_INVALID"'))) {
+        throw new DodoError('AUTH_REQUIRED', 'Vertex AI rejected the credentials or model permissions', { detail: { httpStatus: response.status } });
+      }
+      if (response.status < 200 || response.status >= 300) throw new DodoError('NOT_SUPPORTED', 'Vertex AI token count failed; check access to the suggested image model and its quota', { detail: { httpStatus: response.status } });
+      let data: { totalTokens?: unknown } | null;
+      try { data = JSON.parse(response.text) as typeof data; } catch { throw new DodoError('NOT_SUPPORTED', 'Vertex AI returned an invalid token count'); }
+      if (typeof data?.totalTokens !== 'number' || !Number.isSafeInteger(data.totalTokens) || data.totalTokens < 0) throw new DodoError('NOT_SUPPORTED', 'Vertex AI returned an invalid token count');
+    } catch (error) {
+      if (signal.aborted) throw new DodoError('TIMEOUT', 'Vertex AI token count timed out; retry the connection check');
+      throw error;
+    } finally { release(); }
   }
   async inspectModel(profileId: string) {
     const p = this.get<Profile>('profile',profileId); if (!p) throw new DodoError('NOT_FOUND','unknown profile');
@@ -233,10 +323,11 @@ export class AISettings {
     const c = this.connection(p.connectionId); const key = await this.credential(c);
     const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 60000);
     try {
-      const first = await generate(c, { ...p, maxOutputTokens: 256 }, key, { task: mode === 'tools' ? 'Call dodo_probe once with value 1, then report its returned value.' : 'Reply with OK.', instructions: 'This is a synthetic connection test. No project data is supplied.', turns: [], tools: mode === 'tools' ? [{ name: 'dodo_probe', description: 'Returns the number 1.', parameters: { type: 'object', properties: { value: { type: 'integer', const: 1 } }, required: ['value'], additionalProperties: false } }] : [] }, this.ports, controller.signal, undefined, () => this.assertCredential(c, key));
+      const tools = mode === 'tools' ? [{ name: 'dodo_probe', description: 'Returns the number 1.', parameters: { type: 'object', properties: { value: { type: 'integer', const: 1 } }, required: ['value'], additionalProperties: false } }] : [];
+      const first = await generate(c, { ...p, maxOutputTokens: 256 }, key, { task: mode === 'tools' ? 'Call dodo_probe once with value 1, then report its returned value.' : 'Reply with OK.', instructions: 'This is a synthetic connection test. No project data is supplied.', turns: [], tools }, this.ports, controller.signal, undefined, () => this.assertCredential(c, key));
       if (mode === 'tools') {
         if (first.calls.length !== 1 || first.calls[0]?.name !== 'dodo_probe' || first.calls[0].args.value !== 1) throw new DodoError('NOT_SUPPORTED', 'model did not complete the synthetic tool call');
-        const second = await generate(c, { ...p, maxOutputTokens: 256 }, key, { task: 'Call dodo_probe once with value 1, then report its returned value.', instructions: 'Report the tool result.', tools: [], turns: [{ reply: first, results: [{ id: first.calls[0].id, name: 'dodo_probe', content: '1' }] }] }, this.ports, controller.signal, undefined, () => this.assertCredential(c, key));
+        const second = await generate(c, { ...p, maxOutputTokens: 256 }, key, { task: 'Call dodo_probe once with value 1, then report its returned value.', instructions: 'Report the tool result.', tools: c.protocol === 'vertex' ? tools : [], turns: [{ reply: first, results: [{ id: first.calls[0].id, name: 'dodo_probe', content: '1' }] }] }, this.ports, controller.signal, undefined, () => this.assertCredential(c, key));
         if (second.calls.length || !second.text) throw new DodoError('NOT_SUPPORTED', 'tool result continuation failed');
       }
       const result = { profileId, mode, passed: true, checkedAt: Date.now(), connection: c.id, model: p.model, configuration:digestOf({profile:p,connection:c}) };

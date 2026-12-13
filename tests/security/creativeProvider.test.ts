@@ -4,6 +4,7 @@ import dns from 'node:dns/promises';
 import sharp from 'sharp';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ProviderInput, type Provider } from '../../src/services/ai/contracts.js';
+import { VERTEX_BASE_URL, VERTEX_IMAGE_MODELS } from '../../src/services/ai/vertex.js';
 import { CreativeProvider } from '../../src/services/multimodal/creativeProvider.js';
 
 const key = 'synthetic-creative-test-credential';
@@ -101,6 +102,30 @@ describe('bounded creative media provider', () => {
     await expect(provider.videoStatus('video_fixture01', undefined, before)).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
     await expect(provider.videoContent('video_fixture01', undefined, before)).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
     expect(before).not.toHaveBeenCalled(); expect(calls).toBe(0);
+  });
+
+  it('does not accept Vertex thought images, incomplete candidates, external files or multiple images', async () => {
+    const inlineData = { mimeType: 'image/png', data: png.toString('base64') };
+    const output = (parts: unknown[], finishReason = 'STOP') => ({ candidates: [{ content: { parts }, finishReason }] });
+    const replies = [
+      output([{ inlineData }]),
+      output([{ thought: true, inlineData }]),
+      output([{ inlineData }], 'MAX_TOKENS'),
+      output([{ fileData: { mimeType: 'image/png', fileUri: 'https://external.invalid/image.png' } }]),
+      output([{ inlineData }, { inlineData }]),
+    ];
+    let served = 0;
+    const base = await fixture((_req, res) => { res.end(JSON.stringify(replies[served++])); });
+    vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '8.8.8.8', family: 4 }] as never);
+    const request = vi.spyOn(https, 'request').mockImplementation((...args) => {
+      const [url, options, callback] = args as unknown as [URL, https.RequestOptions, (res: http.IncomingMessage) => void];
+      return http.request(new URL(url.pathname, base), options, callback);
+    });
+    const provider = new CreativeProvider({ ...connection(VERTEX_BASE_URL), provider: 'vertex', protocol: 'vertex', allowPrivateNetwork: false }, key, []);
+    const input = { ...imageInput, model: VERTEX_IMAGE_MODELS[0], quality: 'auto' as const, background: 'auto' as const };
+    expect(await provider.generateImage(input)).toEqual({ bytes: png, mimeType: 'image/png' });
+    for (const _reply of replies.slice(1)) await expect(provider.generateImage(input)).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
+    expect(request).toHaveBeenCalledTimes(replies.length);
   });
 
   it('uploads normalized PNG to image edits with explicit transparent-background instructions', async () => {

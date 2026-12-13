@@ -1,6 +1,7 @@
 import { DodoError } from '../../errors.js';
 import { providerRequest } from './network.js';
 import type { Provider, Profile, ModelInput, ModelReply, ToolCall } from './contracts.js';
+import { vertexModelAction } from './vertex.js';
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Obj : {};
 const list = (v: unknown): unknown[] => Array.isArray(v) ? v : [];
@@ -11,7 +12,83 @@ function args(v: unknown): Obj {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new DodoError('INVALID_INPUT', 'model tool arguments must be an object');
   return v as Obj;
 }
+
+function vertexRequest(p: Profile, input: ModelInput): { suffix: string; body: Obj } {
+  const contents: unknown[] = [{ role: 'user', parts: [
+    { text: input.task },
+    ...(input.images ?? []).map(image => ({ inlineData: image })),
+  ] }];
+  for (const turn of input.turns) {
+    contents.push(turn.reply.continuation);
+    if (turn.results.length !== turn.reply.calls.length) {
+      throw new DodoError('CONFLICT', 'Vertex tool results do not match the complete model turn');
+    }
+    if (!turn.results.length) continue;
+    const results = new Map(turn.results.map(result => [result.id, result]));
+    // Vertex v1 matches responses by name and position, including parallel calls to the same function.
+    const parts = turn.reply.calls.map(call => {
+      const result = results.get(call.id);
+      if (result?.name !== call.name) throw new DodoError('CONFLICT', 'Vertex tool result does not match its model call');
+      return { functionResponse: { name: call.name, response: { output: result.content } } };
+    });
+    contents.push({ role: 'user', parts });
+  }
+  const functionDeclarations = input.tools.map(tool => {
+    const parametersJsonSchema = { ...tool.parameters };
+    delete parametersJsonSchema.$schema;
+    return { name: tool.name, description: tool.description, parametersJsonSchema };
+  });
+  return {
+    suffix: vertexModelAction(p.model, 'generateContent'),
+    body: {
+      contents,
+      ...(input.instructions ? { systemInstruction: { parts: [{ text: input.instructions }] } } : {}),
+      ...(functionDeclarations.length ? { tools: [{ functionDeclarations }] } : {}),
+      generationConfig: { maxOutputTokens: p.maxOutputTokens },
+    },
+  };
+}
+
+function decodeVertexReply(text: string): ModelReply {
+  let response: Obj;
+  try { response = obj(JSON.parse(text)); }
+  catch { throw new DodoError('CONFLICT', 'Vertex response was not valid JSON'); }
+  const candidate = obj(list(response.candidates)[0]);
+  if (candidate.finishReason === 'MAX_TOKENS') throw new DodoError('RESOURCE_LIMIT', 'Vertex model exhausted the output token budget');
+  const continuation = obj(candidate.content);
+  const parts = list(continuation.parts).map(obj);
+  if (response.error || candidate.finishReason !== 'STOP' || continuation.role !== 'model' || !parts.length) {
+    throw new DodoError('CONFLICT', 'Vertex did not complete a usable model response');
+  }
+  const calls: ToolCall[] = [];
+  let content = '';
+  for (const [index, part] of parts.entries()) {
+    if (part.thought === true) continue;
+    if (part.functionCall !== undefined) {
+      const call = obj(part.functionCall);
+      // Vertex v1 calls have no provider ID. DODO uses this position to pair its local results.
+      calls.push({ id: `call_${index}`, name: str(call.name), args: args(call.args ?? {}) });
+    } else content += str(part.text);
+  }
+  if (calls.length > 16 || calls.some(call => !call.name)) throw new DodoError('INVALID_INPUT', 'invalid Vertex model tool calls');
+  if (!content && !calls.length) throw new DodoError('CONFLICT', 'Vertex model returned no text or tool calls');
+  const usage = obj(response.usageMetadata);
+  const input = count(usage.promptTokenCount);
+  const output = count(usage.candidatesTokenCount);
+  return {
+    text: content,
+    calls,
+    // Send the original content back intact, including opaque thought signatures.
+    continuation,
+    usage: {
+      input: input === null ? null : input + (count(usage.toolUsePromptTokenCount) ?? 0),
+      output: output === null ? null : output + (count(usage.thoughtsTokenCount) ?? 0),
+    },
+  };
+}
+
 export function requestBody(c: Provider, p: Profile, input: ModelInput): { suffix: string; body: Obj } {
+  if (c.protocol === 'vertex') return vertexRequest(p, input);
   const tools = input.tools;
   const messages: unknown[] = [{ role: 'system', content: input.instructions }, { role: 'user', content: input.task }];
   for (const turn of input.turns) {
@@ -48,6 +125,7 @@ export function requestBody(c: Provider, p: Profile, input: ModelInput): { suffi
 }
 /** SSE/NDJSON reducer keeps private provider continuation blocks verbatim where required. */
 export function decodeReply(c: Provider, text: string): ModelReply {
+  if (c.protocol === 'vertex') return decodeVertexReply(text);
   let direct: Obj | undefined;
   try { direct = obj(JSON.parse(text)); } catch { /* streaming body */ }
   const events: Obj[] = direct ? [direct] : text.split(/\r?\n/).flatMap(line => {
@@ -149,7 +227,7 @@ export function decodeReply(c: Provider, text: string): ModelReply {
   } };
 }
 export async function generate(c: Provider, p: Profile, key: string, input: ModelInput, ports: number[], signal: AbortSignal, onText?: (text: string) => void, onDispatch?: () => void): Promise<ModelReply> {
-  if (!key && !['custom','ollama'].includes(c.provider)) throw new DodoError('AUTH_REQUIRED','enter provider credentials before inference',{detail:{outcome:'not_started'}});
+  if (!key && (c.protocol === 'vertex' || !['custom','ollama'].includes(c.provider))) throw new DodoError('AUTH_REQUIRED','enter provider credentials before inference',{detail:{outcome:'not_started'}});
   if (input.images?.length && !p.imageInput) throw new DodoError('NOT_SUPPORTED', 'this profile does not allow image input');
   const request = requestBody(c, p, input);
   // Conservative UTF-8 byte bound, also safe for tokenizers without a local implementation.
@@ -161,16 +239,17 @@ export async function generate(c: Provider, p: Profile, key: string, input: Mode
     const n = flush ? held.length : Math.max(0, held.length - Math.max(key.length, 64));
     if (!unsafe && n) { onText?.(held.slice(0,n)); held = held.slice(n); }
   };
-  const response = await providerRequest(c, request.suffix, key, request.body, ports, signal, line => {
+  const onLine = c.protocol === 'vertex' ? undefined : (line: string) => {
     try {
       const e = obj(JSON.parse(line.replace(/^data:\s*/, ''))); const delta = obj(e.delta);
       const token = e.type === 'response.output_text.delta' ? str(e.delta) : delta.type === 'text_delta' || (e.event_type === 'step.delta' && delta.type === 'text') ? str(delta.text) : str(obj(obj(list(e.choices)[0]).delta).content) || str(obj(e.message).content);
       if (token) publish(token);
     } catch { /* final decoder validates the complete stream */ }
-  }, onDispatch);
+  };
+  const response = await providerRequest(c, request.suffix, key, request.body, ports, signal, onLine, onDispatch);
   if (response.status >= 400) throw new DodoError(response.status === 401 || response.status === 403 ? 'AUTH_REQUIRED' : 'NOT_SUPPORTED', `provider returned HTTP ${response.status}; response body hidden, request not retried`,{detail:{outcome:response.status===401||response.status===403||response.status===429?'rejected':'uncertain'}});
   const reply = decodeReply(c, response.text);
   if (unsafe || (key && JSON.stringify(reply).includes(key))) throw new DodoError('FORBIDDEN', 'provider response contained a credential; result discarded');
-  publish('', true);
+  publish(c.protocol === 'vertex' ? reply.text : '', true);
   return reply;
 }
