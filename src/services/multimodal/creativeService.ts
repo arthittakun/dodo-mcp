@@ -5,8 +5,8 @@ import { projectAuthority, isOwner } from '../../security/projectAuthority.js';
 import type { ResourceInfoData } from '../resources/contracts.js';
 import { normalizeVertexModel } from '../ai/vertex.js';
 import { CreativeProvider, assertCreativeEditInputBudget, assertVertexImageOptions, type CreativeImageInput, type CreativeVideoInput } from './creativeProvider.js';
-import { cropCreativeImage, normalizeCreativeImage, normalizeCreativeMask, gridCreativeRegions, type CreativeGrid } from './creativeImages.js';
-import { CreativeModelId, creativeModelHint, isCreativeConnection, supportsCreativeVideoConnection, resolveAutoImageModel } from './creativeSettings.js';
+import { cropCreativeImage, normalizeLargeVertexImage, normalizeCreativeImage, normalizeCreativeMask, gridCreativeRegions, type CreativeGrid } from './creativeImages.js';
+import { assertVertexSelection, type VertexImageSize, CreativeModelId, creativeModelHint, isCreativeConnection, supportsCreativeVideoConnection, resolveAutoImageModel } from './creativeSettings.js';
 import { loadSharpBackend } from './sharpBackend.js';
 import { MediaStorage, actorKey, liveAccess } from './storage.js';
 import type { CropRect } from './contracts.js';
@@ -21,7 +21,7 @@ const pollingGlobal = new Set<string>();
 type Status = 'queued' | 'running' | 'completed' | 'failed' | 'uncertain' | 'interrupted' | 'stopped';
 export interface CreativeJobData {
   jobId: string; kind: 'image' | 'image_edit' | 'background_removal' | 'video'; status: Status;
-  model: string; progress: number; resource: ResourceInfoData | null; error: string | null;
+  model: string; imageSize?: VertexImageSize; progress: number; resource: ResourceInfoData | null; error: string | null;
   createdAt: number; expiresAt: number; note: string;
   diagnostics?: CreativeDiagnostics;
 }
@@ -41,7 +41,7 @@ export class CreativeService {
   private readonly pollControllers = new Map<string, AbortController>();
   private readonly unsaved = new Map<string, RecordData>();
   private readonly artifacts: CreativeArtifacts;
-  private readonly volatileOutputs = new Map<string, { bytes: Buffer; mimeType: 'image/png' | 'video/mp4'; metadata: ResourceMetadataData }>();
+  private readonly volatileOutputs = new Map<string, { bytes: Buffer; mimeType: 'image/png' | 'image/jpeg' | 'video/mp4'; metadata: ResourceMetadataData }>();
   constructor(private readonly storage: MediaStorage) {
     this.artifacts = new CreativeArtifacts(storage.configDir);
     // A previous image POST has no remote retrieval handle. Never silently send it again.
@@ -79,7 +79,7 @@ export class CreativeService {
     if (!config.connectionId) throw new DodoError('AUTH_REQUIRED', 'configure an image provider URL and API key in Local Config > Providers > Creative Media');
     const connection = settings.connection(config.connectionId);
     if (!isCreativeConnection(connection)) throw new DodoError('NOT_SUPPORTED', 'Creative Media needs an enabled OpenAI-compatible, Gemini or Vertex AI image connection');
-    return { settings, config, connection, digest: digestOf({ connection, imageModel: config.imageModel, videoModel: config.videoModel }) };
+    return { settings, config, connection, digest: digestOf({ connection, imageModel: config.imageModel, ...(connection.protocol === 'vertex' ? { imageSize: config.imageSize } : {}), videoModel: config.videoModel }) };
   }
   private videoConfiguration(ctx: ToolCtx) {
     const cfg = this.configuration(ctx);
@@ -103,7 +103,7 @@ export class CreativeService {
       const page = await cfg.settings.modelsPage(cfg.connection.id, { beforeSend: validate });
       const current = validate();
       const needle = query?.trim().toLowerCase() ?? '';
-      const vertex = page.source === 'catalog';
+      const vertex = page.source === 'catalog' || page.source === 'vertex';
       const models = vertex ? page.models.filter(item => item.mediaHint === 'image') : page.models;
       const ids = [...new Set(models.map(item => item.id).filter(id => CreativeModelId.safeParse(id).success))]
         .filter(id => !needle || id.toLowerCase().includes(needle)).sort();
@@ -116,9 +116,9 @@ export class CreativeService {
         nextCursor: cursor + limit < ids.length ? cursor + limit : null,
         truncated: page.truncated,
         providerPages: page.pages,
-        ...(vertex ? { source: 'catalog' as const } : {}),
+        ...(vertex ? { source: page.source, imageSize: cfg.config.imageSize } : {}),
         note: vertex
-          ? 'Model IDs from the Vertex AI documentation. Account access and capabilities may vary. Choose an image model for image_generate or image_edit. DODO does not offer video, edit masks, transparent output or background removal on this connection.'
+          ? page.note + ' Use image_generate or image_edit with quality=auto. Vertex imageSize defaults to the saved tier. 8K requires gemini-nano-banana-3 on a global service account. Nano Banana 3 supports transparent PNG at 1K or 2K. DODO does not offer video, edit masks or background removal on this connection.'
           : 'Provider-advertised model IDs. mediaHint is inferred only from the name, not proof of API capabilities or quality. Choose a suitable model for this task and pass its exact ID to image_generate, image_remove_background or video_generate; discovery does not create media.',
       };
     } finally { release(); }
@@ -143,12 +143,12 @@ export class CreativeService {
     }
     if (!config?.videoEnabled || !config.videoModel) videoBlockers.push('video_not_configured');
     const available = blockers.length === 0, videoAvailable = available && videoBlockers.length === 0;
-    return { enabled: Boolean(config?.connectionId), available, imageModel: config?.imageModel ?? 'auto', videoModel: config?.videoModel ?? '', videoAvailable,
+    return { enabled: Boolean(config?.connectionId), available, ...(vertex ? { imageSize: config?.imageSize } : {}), imageModel: config?.imageModel ?? 'auto', videoModel: config?.videoModel ?? '', videoAvailable,
       videoNote: vertex ? 'Video tools are unavailable with the Vertex AI connection.' : 'OpenAI Videos API retired on 2026-09-24. Video tools require explicit compatible-provider configuration; no video model is selected by default.',
       localCrop: true, imageUploadEnabled: true, modelCalls: false as const,
       blockers, videoBlockers: [...blockers, ...videoBlockers], readiness: available ? 'ready' as const : 'blocked' as const,
       note: vertex
-        ? 'Cloud creation is explicit and may cost money. Crop runs locally. The Vertex AI connection supports image generation and reference edits. Masks, transparent backgrounds and background removal are unavailable.'
+        ? 'Cloud creation is explicit and may cost money. Crop runs locally. The Vertex AI connection supports image generation and reference edits. For transparent PNG use Nano Banana 3 at 1K or 2K. Masks and background removal are unavailable.'
         : 'Cloud creation is explicit and may cost money. Crop runs locally. Background removal is a generative edit and can alter details. No 3D tools.' };
   }
   private resources() {
@@ -214,7 +214,7 @@ export class CreativeService {
   }
   private view(record: RecordData): CreativeJobData {
     const { jobId, kind, status, model, progress, resource, error, createdAt, expiresAt, note, diagnostics } = record;
-    return { jobId, kind, status, model, progress, resource, error, createdAt, expiresAt, note, ...(diagnostics ? { diagnostics } : {}) };
+    return { jobId, kind, status, model, ...(record.imageSize ? { imageSize: record.imageSize } : {}), progress, resource, error, createdAt, expiresAt, note, ...(diagnostics ? { diagnostics } : {}) };
   }
   private rememberUnsaved(record: RecordData): void {
     record.status = 'uncertain'; record.error = 'RECEIPT_PERSISTENCE_FAILED';
@@ -222,7 +222,7 @@ export class CreativeService {
     if (this.unsaved.size >= 128) this.unsaved.delete(this.unsaved.keys().next().value!);
     this.unsaved.set(record.jobId, record);
   }
-  private async persistOutput(ctx: ToolCtx, record: RecordData, output: { bytes: Buffer; mimeType: 'image/png' | 'video/mp4'; metadata: ResourceMetadataData }): Promise<void> {
+  private async persistOutput(ctx: ToolCtx, record: RecordData, output: { bytes: Buffer; mimeType: 'image/png' | 'image/jpeg' | 'video/mp4'; metadata: ResourceMetadataData }): Promise<void> {
     this.check(ctx);
     this.volatileOutputs.set(record.jobId, output);
     this.artifacts.write(this.storage.services.workspaceId, actorKey(ctx.principal), record.jobId, output.bytes, output.mimeType, output.metadata);
@@ -235,7 +235,7 @@ export class CreativeService {
     const existing = await this.resources().generatedForJob(ctx, record.jobId) ?? (record.resource ? await this.resources().inspect(ctx, record.resource.resourceId, record.resource.sha256) : undefined);
     if (existing) { record.resource = existing; record.status = 'completed'; record.progress = 100; record.error = null; delete record.diagnostics; this.finish(record); }
     else {
-      const output = this.volatileOutputs.get(record.jobId) ?? this.artifacts.read(this.storage.services.workspaceId, actorKey(ctx.principal), record.jobId, record.kind === 'video' ? 'video/mp4' : 'image/png');
+      const output = this.volatileOutputs.get(record.jobId) ?? this.artifacts.read(this.storage.services.workspaceId, actorKey(ctx.principal), record.jobId, record.kind === 'video' ? 'video/mp4' : record.imageSize === '4K' || record.imageSize === '8K' ? 'image/jpeg' : 'image/png');
       if (!output) return false;
       this.resources().reserveGeneratedOutput(ctx, record.jobId);
       await this.persistOutput(ctx, record, output);
@@ -332,6 +332,9 @@ export class CreativeService {
     const transform = kind === 'video' && 'sourceJobId' in input ? input : undefined;
     const configForRequest = () => kind === 'video' ? this.videoConfiguration(ctx) : this.configuration(ctx);
     const cfg = configForRequest(); this.resources();
+    const requestedSize = 'imageSize' in input ? input.imageSize : undefined;
+    if (requestedSize && cfg.connection.protocol !== 'vertex') throw new DodoError('NOT_SUPPORTED', 'imageSize is only available on Vertex AI');
+    const imageSize = cfg.connection.protocol === 'vertex' ? requestedSize ?? cfg.config.imageSize : undefined;
     if (cfg.connection.protocol === 'vertex') {
       if (kind === 'background_removal') throw new DodoError('NOT_SUPPORTED', 'Vertex AI image models do not support background removal');
       if (kind === 'image_edit') assertVertexImageOptions(input as EditRequest, Boolean((input as EditRequest).mask));
@@ -402,10 +405,13 @@ export class CreativeService {
           throw new DodoError('NOT_SUPPORTED', 'image model discovery is unavailable; retry discovery or choose a Model ID manually');
         });
         if (configForRequest().digest !== cfg.digest) throw new DodoError('FORBIDDEN', 'media configuration changed during model discovery');
-        model = resolveAutoImageModel(cfg.connection.protocol, models.map(item => item.id));
+        model = resolveAutoImageModel(cfg.connection.protocol, models.map(item => item.id), imageSize);
         source?.guard();
       }
-      if (cfg.connection.protocol === 'vertex') model = normalizeVertexModel(model);
+      if (cfg.connection.protocol === 'vertex') {
+        model = normalizeVertexModel(model);
+        assertVertexSelection(cfg.connection, model, imageSize ?? '1K', 'background' in input && input.background === 'transparent');
+      }
     }
     catch (error) { release(); throw error; }
     const jobId = newId('creative');
@@ -423,7 +429,7 @@ export class CreativeService {
     let workCtx: ToolCtx;
     try { workCtx = this.detached(ctx); } catch (error) { this.resources().releaseGeneratedOutput(jobId); release(); throw error; }
     const submission = creativeSubmission.getStore();
-    const record: RecordData = { jobId, kind, status: 'queued', model,
+    const record: RecordData = { jobId, kind, status: 'queued', model, ...(imageSize ? { imageSize } : {}),
       progress: 0, resource: null, error: null, createdAt: Date.now(), expiresAt: Date.now() + TTL, note: 'Submitted once. Poll creative_job with this jobId; never repeat a paid request to check progress.',
       epoch: this.storage.services.epoch, connectionId: cfg.connection.id, configuration: cfg.digest, transport: this.transport(cfg.connection), authority: workCtx.principal, ...(submission ? { submissionKey: submission.key, submissionTool: submission.tool, submissionHash: submission.payloadHash } : {}) };
     try { this.save(ctx, record); this.audit(record, 'accepted'); } catch (error) { this.resources().releaseGeneratedOutput(jobId); release(); throw error; }
@@ -448,12 +454,14 @@ export class CreativeService {
       } else {
         const edit = input as EditRequest;
         const result = kind === 'background_removal' ? await provider.removeBackground({ model: record.model, image: image! }, controller.signal, beforeSend)
-          : kind === 'image_edit' ? await provider.editImage({ model: record.model, prompt: edit.prompt, size: edit.size, quality: edit.quality, background: edit.background, images: references!, mask }, controller.signal, beforeSend)
-            : await provider.generateImage({ ...input as Omit<CreativeImageInput, 'model'>, model: record.model }, controller.signal, beforeSend);
+          : kind === 'image_edit' ? await provider.editImage({ model: record.model, prompt: edit.prompt, size: edit.size, quality: edit.quality, background: edit.background, imageSize, images: references!, mask }, controller.signal, beforeSend)
+            : await provider.generateImage({ ...input as Omit<CreativeImageInput, 'model'>, imageSize, model: record.model }, controller.signal, beforeSend);
         this.check(workCtx);
         const transparent = kind === 'background_removal' || (input as Partial<CreativeImageInput>).background === 'transparent';
-        const normalized = await normalizeCreativeImage(result.bytes, transparent);
-        await this.persistOutput(workCtx, record, { bytes: normalized.bytes, mimeType: 'image/png', metadata: { width: normalized.width, height: normalized.height, format: 'png' } });
+        const normalized = imageSize === '4K' || imageSize === '8K'
+          ? await normalizeLargeVertexImage(result.bytes)
+          : await normalizeCreativeImage(result.bytes, transparent, Boolean(imageSize && transparent));
+        await this.persistOutput(workCtx, record, { bytes: normalized.bytes, mimeType: normalized.mimeType, metadata: { width: normalized.width, height: normalized.height, format: normalized.mimeType === 'image/jpeg' ? 'jpeg' : 'png' } });
       }
     }).catch((error: unknown) => {
       if (record.status === 'stopped') return;

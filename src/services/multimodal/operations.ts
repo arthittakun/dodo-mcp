@@ -24,7 +24,7 @@ export async function multimediaEffect<T>(ctx: ToolCtx, tool: string, key: strin
       const job = row ? JSON.parse((row as { payload: string }).payload) as Record<string, unknown> : undefined;
       if (job && prior.payload_hash !== payloadHash && prior.payload_hash === digestOf({ ...payload, epoch: job['epoch'] })) store.db.prepare('UPDATE idempotency_keys SET payload_hash=? WHERE key=? AND principal=? AND workspace_id=? AND tool=? AND payload_hash=?').run(payloadHash, key, ids.principal, ids.workspaceId, tool, prior.payload_hash);
       if (job && prior.state === 'reserved' && (job['submissionHash'] === payloadHash || prior.payload_hash === payloadHash)) {
-        const receipt = Object.fromEntries(['jobId', 'kind', 'status', 'model', 'progress', 'resource', 'error', 'createdAt', 'expiresAt', 'note', 'diagnostics'].filter(field => field in job).map(field => [field, job[field]]));
+        const receipt = Object.fromEntries(['jobId', 'kind', 'status', 'model', 'imageSize', 'progress', 'resource', 'error', 'createdAt', 'expiresAt', 'note', 'diagnostics'].filter(field => field in job).map(field => [field, job[field]]));
         store.completeIdempotency(ids, JSON.stringify(receipt));
       }
     }

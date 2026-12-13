@@ -9,24 +9,25 @@ import { ResourceInfo } from '../services/resources/contracts.js';
 import { liveAccess } from '../services/multimodal/storage.js';
 import { multimediaEffect } from '../services/multimodal/operations.js';
 import type { StoredPlan } from '../services/changes/types.js';
-import { CreativeModelId } from '../services/multimodal/creativeSettings.js';
+import { CreativeModelId, VertexImageSize } from '../services/multimodal/creativeSettings.js';
 import { SAVEABLE_GENERATED } from '../services/resources/resourceService.js';
 
 const execute = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 const source = { path: Path.optional(), assetId: Id.optional(), resourceId: Id.optional() };
 const Seconds = z.union([z.literal(4), z.literal(8), z.literal(12), z.literal(16), z.literal(20)]);
 const Prompt = z.string().trim().min(1).max(16000);
+const imageSize = VertexImageSize.optional().describe('Vertex AI output resolution. Omit to use the saved tier (default 1K). 8K requires Nano Banana 3 on global with a service account. The size field controls aspect ratio.');
 const Diagnostics = z.object({ outcome: z.enum(['rejected', 'unknown', 'not_sent']), httpStatus: z.number().int().min(100).max(599).optional(), providerCode: z.string().max(128).optional(), message: z.string().max(1024).optional(), requestId: z.string().max(128).optional(), retryAfterMs: z.number().nonnegative().optional(), phase: z.string().max(64).optional(), retryable: z.boolean().optional() });
 const Job = z.object({ jobId: Id, kind: z.enum(['image', 'image_edit', 'background_removal', 'video']), status: z.enum(['queued', 'running', 'completed', 'failed', 'uncertain', 'interrupted', 'stopped']),
-  model: z.string(), progress: z.number().min(0).max(100), resource: ResourceInfo.nullable(), error: z.string().nullable(), createdAt: z.number(), expiresAt: z.number(), note: z.string(), replayed: z.boolean().optional(), diagnostics: Diagnostics.optional() });
+  model: z.string(), imageSize: VertexImageSize.optional(), progress: z.number().min(0).max(100), resource: ResourceInfo.nullable(), error: z.string().nullable(), createdAt: z.number(), expiresAt: z.number(), note: z.string(), replayed: z.boolean().optional(), diagnostics: Diagnostics.optional() });
 function use(ctx: ToolCtx, scope: 'dodo:read' | 'dodo:exec' = 'dodo:exec') {
   liveAccess(ctx, scope); const mm = ctx.services.multimodal;
   if (!mm) throw new DodoError('NOT_SUPPORTED', 'creative media service is unavailable'); mm.storage.check(); return mm;
 }
 const generate = defineTool({
   name: 'image_generate', title: 'Generate an image',
-  description: 'Generate an image directly from chat without a project. Use creative_models to inspect the configured provider models, choose one for the task and pass its model ID. Respect the user\'s requested model. Omitted model or auto uses Creative Media settings, including server fallback when configured Auto. Returns jobId; creative_job collects its PNG preview/resource. Submits one paid request; reuse the same idempotencyKey after a lost response.',
-  input: { prompt: z.string().trim().min(1).max(16000), model: CreativeModelId.optional().describe('Model ID chosen by the AI or user for this request; list with creative_models. Omitted or auto uses the configured default.'), size: z.enum(['auto', '1024x1024', '1536x1024', '1024x1536']).default('1024x1024'), quality: z.enum(['auto', 'low', 'medium', 'high']).default('auto'), background: z.enum(['auto', 'opaque', 'transparent']).default('auto'), idempotencyKey: Key },
+  description: 'Generate an image directly from chat without a project. Use creative_models to inspect the configured provider models, choose one for the task and pass its model ID. Respect the user\'s requested model. Omitted model or auto uses Creative Media settings, including server fallback when configured Auto. Returns jobId; creative_job collects its preview and full PNG or JPEG resource. Submits one paid request; reuse the same idempotencyKey after a lost response.',
+  input: { prompt: Prompt, imageSize, model: CreativeModelId.optional().describe('Model ID chosen by the AI or user for this request; list with creative_models. Omitted or auto uses the configured default.'), size: z.enum(['auto', '1024x1024', '1536x1024', '1024x1536']).default('1024x1024'), quality: z.enum(['auto', 'low', 'medium', 'high']).default('auto'), background: z.enum(['auto', 'opaque', 'transparent']).default('auto'), idempotencyKey: Key },
   output: Job, requiredScope: 'dodo:exec', action: 'exec', annotations: execute,
   handler: async (args, ctx) => { const mm = use(ctx), { idempotencyKey, ...input } = args; return { data: await multimediaEffect(ctx, 'image_generate', idempotencyKey, input, () => mm.creative.start(ctx, 'image', input), true, ['AUTH_REQUIRED']) }; },
 });
@@ -69,17 +70,17 @@ const videoExtend = defineTool({
 });
 const job = defineTool({
   name: 'creative_job', title: 'Collect generated image or video output',
-  description: 'Read one owned creative job. For a remote video, retrieves status/content only; NEVER starts another render. Completed images return a real bounded MCP preview and full PNG resource, videos return an MP4 resource. Reports interrupted/uncertain work truthfully after failures/restarts. Rechecks project/client authority and connection configuration before any provider request.',
+  description: 'Read one owned creative job. For a remote video, retrieves status/content only; NEVER starts another render. Completed images return a real bounded MCP preview and full PNG or JPEG resource, videos return an MP4 resource. Reports interrupted/uncertain work truthfully after failures/restarts. Rechecks project/client authority and connection configuration before any provider request.',
   input: { jobId: Id }, output: Job, requiredScope: 'dodo:exec', action: 'read', annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   handler: async (args, ctx) => {
     const mm = use(ctx), data = await mm.creative.report(ctx, args.jobId);
-    if (data.resource?.mimeType === 'image/png') { const result = await ctx.services.resources!.preview(ctx, data.resource.resourceId, 1024); return { data, ...(result.block ? { contentBlocks: [result.block] } : {}) }; }
+    if (data.resource?.mimeType === 'image/png' || data.resource?.mimeType === 'image/jpeg') { const result = await ctx.services.resources!.preview(ctx, data.resource.resourceId, 1024); return { data, ...(result.block ? { contentBlocks: [result.block] } : {}) }; }
     return { data };
   },
 });
 const save = defineTool({
   name: 'media_save', title: 'Save generated media into the project',
-  description: 'Save an owned generated PNG/MP4 resource, or an animation_* result (GIF, WebP, APNG, WebM, sprite-sheet JSON), to a guarded workspace-relative path with the matching extension. Requires write AND exec scopes, expectedSha256, and an explicit expectedHash before replacing an existing file. Uses the existing hash-verified journal/backup/rollback path. Owner-configured plan byte budgets apply; no arbitrary download or API call. Retry the same idempotencyKey after a lost response.',
+  description: 'Save an owned generated PNG/JPEG/MP4 resource, or an animation_* result (GIF, WebP, APNG, WebM, sprite-sheet JSON), to a guarded workspace-relative path with the matching extension. Requires write AND exec scopes, expectedSha256, and an explicit expectedHash before replacing an existing file. Uses the existing hash-verified journal/backup/rollback path. Owner-configured plan byte budgets apply; no arbitrary download or API call. Retry the same idempotencyKey after a lost response.',
   input: { resourceId: Id, expectedSha256: Hash, path: Path, expectedHash: Hash.optional(), createParents: z.boolean().default(true), idempotencyKey: Key },
   output: z.object({ path: z.string(), hash: Hash, bytes: z.number(), changesetId: z.string(), replayed: z.boolean() }), requiredScope: 'dodo:write', action: 'mutate-files', annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   handler: async (args, ctx) => {
@@ -123,11 +124,11 @@ export const CREATIVE_TOOLS: AnyToolDef[] = [...[generate, crop, removeBackgroun
 /** Appended after the animation tools so every earlier capability keeps its position. */
 export const CREATIVE_EDIT_TOOLS: AnyToolDef[] = [defineTool({
   name: 'image_edit', title: 'Draw from reference images',
-  description: 'Draw a new image conditioned on 1-4 owned reference images (resourceId, assetId or workspace path), optionally repainting only part of the first one: mask is a PNG the same size as the first image whose TRANSPARENT pixels may be repainted and opaque pixels are kept. Use it to keep a character consistent across new poses, outfits or scenes. For animation frames, call animation_frames_plan first and pass its guide and the character as images, its mask, prompt and size, with background transparent. Gemini Interactions and Vertex AI support reference edits without masks. Vertex AI requires quality=auto and standard opaque output. Submits one paid request and returns jobId for creative_job. Reuse the same idempotencyKey after a lost response.',
+  description: 'Draw a new image conditioned on 1-4 owned reference images (resourceId, assetId or workspace path), optionally repainting only part of the first one: mask is a PNG the same size as the first image whose TRANSPARENT pixels may be repainted and opaque pixels are kept. Use it to keep a character consistent across new poses, outfits or scenes. For animation frames, call animation_frames_plan first and pass its guide and the character as images, its mask, prompt and size, with background transparent. Gemini Interactions and Vertex AI support reference edits without masks. Vertex AI requires quality=auto. Transparent Vertex PNG requires Nano Banana 3 at 1K or 2K. Submits one paid request and returns jobId for creative_job. Reuse the same idempotencyKey after a lost response.',
   input: {
     images: z.array(z.object(source).strict()).min(1).max(4).describe('Reference images in order; the first is the canvas the mask applies to. Combined normalized references and mask must fit 16 MiB.'),
     mask: z.object(source).strict().optional().describe('PNG with alpha and a fully transparent editable region, same pixel size as the first image; transparent = repaint, opaque = keep'),
-    prompt: Prompt, model: CreativeModelId.optional().describe('Image editing model chosen for this request; use creative_models for available IDs.'),
+    prompt: Prompt, imageSize, model: CreativeModelId.optional().describe('Image editing model chosen for this request; use creative_models for available IDs.'),
     size: z.enum(['auto', '1024x1024', '1536x1024', '1024x1536']).default('auto'), quality: z.enum(['auto', 'low', 'medium', 'high']).default('auto'),
     background: z.enum(['auto', 'opaque', 'transparent']).default('auto'), idempotencyKey: Key,
   },
@@ -144,9 +145,9 @@ export const CREATIVE_EDIT_TOOLS: AnyToolDef[] = [defineTool({
 /** Appended to the full catalog so all previous capability names retain their order. */
 export const CREATIVE_MODEL_TOOLS: AnyToolDef[] = [defineTool({
   name: 'creative_models', title: 'List image and video models for AI selection',
-  description: 'Read model IDs from the configured media provider or the Vertex AI catalog without starting a render. In Auto mode, inspect this list, choose a model suited to the user\'s task, and pass its model ID to the appropriate image or video tool. Media hints come from names. Supports query and pagination. No project needed. An explicit known model can be used even if listing is unavailable.',
+  description: 'Read model IDs from the configured provider or the fallback Vertex AI catalog without starting a render. In Auto mode, inspect this list, choose a model suited to the user\'s task, and pass its model ID to the appropriate image or video tool. Media hints come from names. Supports query and pagination. No project needed. An explicit known model can be used even if listing is unavailable.',
   input: { query: z.string().trim().max(200).optional(), limit: z.number().int().min(1).max(100).default(50), cursor: z.number().int().min(0).max(2000).optional() },
-  output: z.object({ protocol: z.string(), imageModel: z.string(), videoModel: z.string(), videoEnabled: z.boolean(), models: z.array(z.object({ id: z.string().min(1).max(200), mediaHint: z.enum(['image', 'video', 'unknown']), hintSource: z.literal('name') }).strict()).max(100), nextCursor: z.number().int().nonnegative().nullable(), truncated: z.boolean().optional(), providerPages: z.number().int().nonnegative().optional(), source: z.literal('catalog').optional(), note: z.string() }).strict(),
+  output: z.object({ protocol: z.string(), imageModel: z.string(), imageSize: VertexImageSize.optional(), videoModel: z.string(), videoEnabled: z.boolean(), models: z.array(z.object({ id: z.string().min(1).max(200), mediaHint: z.enum(['image', 'video', 'unknown']), hintSource: z.literal('name') }).strict()).max(100), nextCursor: z.number().int().nonnegative().nullable(), truncated: z.boolean().optional(), providerPages: z.number().int().nonnegative().optional(), source: z.enum(['catalog', 'vertex']).optional(), note: z.string() }).strict(),
   requiredScope: 'dodo:read', action: 'read', optionalWorkspaceContext: true,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   handler: async (args, ctx) => ({ data: await use(ctx, 'dodo:read').creative.models(ctx, args) }),

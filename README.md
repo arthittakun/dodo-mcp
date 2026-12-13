@@ -43,7 +43,7 @@
 ## เริ่มใช้งาน
 
 ```bash
-npm install -g dodo-mcp@1.12.0
+npm install -g dodo-mcp@1.13.0
 dodo setup --check
 dodo --cli
 ```
@@ -76,11 +76,15 @@ dodo web --local --output-file /absolute/private/path/config-access.json
 
 **Google Cloud Vertex AI** เลือกใช้ Express API Key หรือ **Service Account JSON** ได้ทั้งใน Creative Media และ AI Providers หากใช้ไฟล์ JSON ให้อัปโหลดผ่าน Local Config ของเจ้าของ DODO ระบบอ่าน Project ID จากไฟล์และตั้ง Location เป็น `global` ให้ เลือกภูมิภาคอื่นได้ตามโมเดลที่ใช้ จากนั้นกดทดสอบการเชื่อมต่อเพื่อตรวจสิทธิ์ด้วย `countTokens` [วิธีตั้งค่า Vertex AI และเก็บข้อมูลรับรอง](docs/AI_PROVIDERS.md#google-cloud-vertex-ai)
 
-เมื่อใช้ **Auto** AI เรียก `creative_models` เพื่อดูรายชื่อจาก provider หรือรายการแนะนำของ DODO สำหรับ Vertex AI แล้วส่ง `model` ที่เหมาะกับงานในแต่ละคำขอโดยไม่เปลี่ยนค่าที่บันทึกไว้ หาก client ไม่ส่งโมเดลหรือส่ง `auto` DODO จะใช้ค่าเริ่มต้นที่ตั้งไว้และเลือกโมเดลภาพที่รู้จักเมื่อค่าเริ่มต้นเป็น Auto ผล `creative_job.model` บอก ID ที่ใช้จริง ระบบส่งงานแต่ละครั้งด้วยโมเดลที่เลือกเพื่อป้องกันการคิดเงินซ้ำ
+เมื่อใช้ **Auto** AI เรียก `creative_models` แล้วส่ง `model` ตามงานได้ หากไม่ได้ระบุหรือส่ง `auto` DODO จะใช้โมเดลที่บันทึกไว้ เมื่อค่านั้นเป็น Auto ด้วย DODO จะเลือกโมเดลให้ ดู ID ที่ใช้จริงได้ใน `creative_job.model` การเลือกโมเดลรายครั้งไม่เปลี่ยนค่าที่บันทึกไว้
+
+**Vertex AI ผ่าน Service Account** โหลดรายชื่อโมเดลภาพจาก Google อัตโนมัติ เมื่อ Google ไม่ส่งโมเดลภาพที่ตรงกับ Location ระบบมีรายการสำรองให้เลือก ส่วน Express ใช้รายการที่เตรียมไว้ สำหรับ Location `global` โหมด Auto ของ DODO เลือก Nano Banana 3 (`gemini-nano-banana-3`) เป็นอันดับแรกเมื่อพบในรายชื่อ ตั้งความละเอียดเริ่มต้นใน Creative Media หรือส่ง `imageSize` ให้ `image_generate` และ `image_edit` เฉพาะงานได้ เลือก `1K`, `2K`, `4K` หรือ `8K` ตามโมเดล โดย `8K` ใช้กับ Nano Banana 3 ผ่าน Service Account ที่ `global` เท่านั้น ดู [ตารางรุ่นและตัวอย่างคำขอ](docs/CREATIVE_MEDIA.md#vertex-ai)
+
+**ภาพพื้นโปร่งใส** ใช้ Nano Banana 3 ผ่าน Service Account ที่ `global` ส่ง `background: "transparent"` กับ `1K` หรือ `2K` เพื่อสร้างหรือแก้ภาพ PNG จากภาพอ้างอิง ส่วน `4K` และ `8K` ใช้ JPEG พื้นทึบ ดู [ตัวอย่างนำ PNG แบบ 4×4 ไปทำ GIF](docs/CREATIVE_MEDIA.md#sprite-sheet)
 
 เมื่อแก้ connection เว้นคีย์ว่างเพื่อคงค่าเดิมได้ถ้า URL/protocol/storage/ชื่อตัวแปร Env ไม่เปลี่ยน การเปลี่ยนค่าใดค่าหนึ่งต้องกรอกคีย์ใหม่ ระบบไม่แสดงคีย์เดิมกลับจาก server และไม่ส่งคีย์เดิมไป endpoint ใหม่ OpenAI-compatible ใช้ Images API ส่วน Gemini native ใช้ Interactions; ขนาด/quality/transparency ขึ้นกับโมเดล ดู [ข้อจำกัดและวิธีเลือก protocol](docs/CREATIVE_MEDIA.md)
 
-เรียก `image_generate`, `image_crop`, `image_remove_background`, `video_generate`, `video_edit` หรือ `video_extend` ผ่าน `dodo_media` (Full surface ใช้ชื่อเครื่องมือโดยตรง) แบบ global ได้โดยไม่ส่ง `workspaceId`/`workspaceEpoch` และไม่ต้องเรียก `project_overview` ก่อน ติดตามงานด้วย `creative_job` หรือค้นงานเดิมด้วย `creative_jobs` หลังแชตหลุด/รีสตาร์ต ใช้ `creative_job_control` เพื่อบันทึกผลที่มีแล้วใหม่โดยไม่ render ซ้ำ แล้วดู resource หรือสร้างลิงก์ดาวน์โหลดได้จากแชต เมื่อจะอ่านไฟล์หรือบันทึก PNG/MP4 ลงโปรเจกต์ด้วย `media_save` จึงส่ง context ของโปรเจกต์ปลายทาง งานผ่าน AI อาจมีค่าใช้จ่ายและไม่ retry อัตโนมัติ การลบพื้นหลังเป็น generative edit ซึ่งอาจเปลี่ยนรายละเอียดภาพได้ ดู [คู่มือ Creative Media](docs/CREATIVE_MEDIA.md)
+เรียก `image_generate`, `image_edit`, `image_crop`, `image_remove_background`, `video_generate`, `video_edit` หรือ `video_extend` ผ่าน `dodo_media` (Full surface ใช้ชื่อเครื่องมือโดยตรง) แบบ global ได้โดยไม่ส่ง `workspaceId`/`workspaceEpoch` และไม่ต้องเรียก `project_overview` ก่อน ติดตามงานด้วย `creative_job` หรือค้นงานเดิมด้วย `creative_jobs` หลังแชตหลุด/รีสตาร์ต ใช้ `creative_job_control` เพื่อบันทึกผลที่มีแล้วใหม่โดยไม่ render ซ้ำ แล้วดู resource หรือสร้างลิงก์ดาวน์โหลดได้จากแชต เมื่อจะอ่านไฟล์หรือบันทึก PNG/JPEG/MP4 ลงโปรเจกต์ด้วย `media_save` จึงส่ง context ของโปรเจกต์ปลายทาง งานผ่าน AI อาจมีค่าใช้จ่ายและไม่ retry อัตโนมัติ การลบพื้นหลังเป็น generative edit ซึ่งอาจเปลี่ยนรายละเอียดภาพได้ ดู [คู่มือ Creative Media](docs/CREATIVE_MEDIA.md)
 
 วิดีโอเริ่มปิดไว้และไม่มีโมเดลเริ่มต้น ต้องเลือก connection ที่รองรับจริงและเปิดเอง OpenAI ยุติ Sora 2/Videos API เมื่อ 24 กันยายน 2026 จึงไม่ส่งงานวิดีโอไปที่ OpenAI ทางการ ดู [ประกาศยุติบริการ](https://developers.openai.com/api/docs/deprecations#2026-03-24-sora-2-video-generation-models-and-videos-api)
 
@@ -603,6 +607,7 @@ dodo desktop allow --app com.google.Chrome --mode control --persist --yes
 - [Release 1.6.0: Image Auto และ temporary download links](docs/RELEASE_1.6.0.md)
 - [Release 1.7.0: Env API Key ถาวรบนเครื่องเซิร์ฟเวอร์](docs/RELEASE_1.7.0.md)
 - [Release 1.8.0: สร้างภาพและวิดีโอจากแชตโดยไม่ต้องมีโปรเจกต์](docs/RELEASE_1.8.0.md)
+- [Release 1.13.0 — ค้นหาโมเดล Vertex AI อัตโนมัติและเลือกความละเอียดสูงสุด 8K](docs/RELEASE_1.13.0.md)
 - [Release 1.12.0 — Google Cloud Vertex AI](docs/RELEASE_1.12.0.md)
 - [Release 1.11.2: Windows startup during state upgrades](docs/RELEASE_1.11.2.md)
 - [Release 1.11.1: Animation and image-edit release checks](docs/RELEASE_1.11.1.md)

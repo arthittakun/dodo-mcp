@@ -47,6 +47,11 @@ export async function providerRequest(connection: Provider, suffix: string, key:
   adminPorts: number[], signal?: AbortSignal, onChunk?: (line: string) => void, beforeSend?: () => void): Promise<{ status: number; text: string }> {
   if (signal?.aborted) throw canceledRequest();
   const base = validateEndpoint(connection, adminPorts);
+  // Model Garden lists at publisher scope on the same validated Google host.
+  // Inference and token counts retain the v1 project/location prefix.
+  if (connection.vertexAuth === 'service-account' && body === undefined && suffix.startsWith('publishers/google/models?')) {
+    base.pathname = '/v1beta1';
+  }
   const host = base.hostname.replace(/^\[|\]$/g, '');
   const addresses = net.isIP(host) ? [{ address: host, family: net.isIP(host) }] : await waitForProvider(dns.lookup(host, { all: true }), signal);
   if (signal?.aborted) throw canceledRequest();

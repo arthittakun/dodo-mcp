@@ -11,7 +11,7 @@ describe('creative media owner configuration', () => {
   afterEach(() => { vi.restoreAllMocks(); settings.credentials.close(); settings.store.db.close(); });
 
   it('defaults to public OpenAI with no provider selected and no project or upload gate', () => {
-    expect(settings.media()).toEqual({ enabled: false, connectionId: null, imageModel: 'auto', videoEnabled: false, videoModel: '', allowImageUpload: true, projectIds: [], revision: 0 });
+    expect(settings.media()).toEqual({ enabled: false, connectionId: null, imageModel: 'auto', imageSize: '1K', videoEnabled: false, videoModel: '', allowImageUpload: true, projectIds: [], revision: 0 });
     expect(settings.state().mediaDefaults.baseUrl).toBe('https://api.openai.com/v1');
     expect(settings.state().mediaDefaults).toEqual(CREATIVE_MEDIA_DEFAULTS);
   });
@@ -265,11 +265,16 @@ describe('creative media owner configuration', () => {
     expect(() => resolveAutoImageModel('gemini', ['gpt-image-2.5-flare', 'imagen-4.0-generate-001'])).toThrow(/choose a supported Model ID manually/);
   });
 
-  it('prioritizes documented Vertex Express image models independently of Gemini Developer API models', () => {
+  it('prioritizes Nano Banana 3 and respects resolution when selecting from discovered Vertex IDs', () => {
     const ids = ['models/gemini-3-pro-image', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-2.5-flash'];
-    expect(resolveAutoImageModel('vertex', ids)).toBe('gemini-3.1-flash-image');
-    expect(resolveAutoImageModel('vertex', ids.slice(0, 2))).toBe('gemini-3-pro-image');
-    expect(() => resolveAutoImageModel('vertex', ['gemini-nano-banana-2.1', 'gemini-2.5-flash'])).toThrow(/choose a supported Model ID manually/);
+    expect(resolveAutoImageModel('vertex', ids)).toBe('gemini-nano-banana-2.1');
+    for (const size of ['1K','2K','4K','8K'] as const) {
+      expect(resolveAutoImageModel('vertex', [...ids, 'gemini-nano-banana-3'], size)).toBe('gemini-nano-banana-3');
+    }
+    expect(resolveAutoImageModel('vertex', ['gemini-3.1-flash-image','gemini-3-pro-image'])).toBe('gemini-3.1-flash-image');
+    expect(resolveAutoImageModel('vertex', ['gemini-future-image'])).toBe('gemini-future-image');
+    expect(() => resolveAutoImageModel('vertex', ids, '8K')).toThrow(/8K/);
+    expect(() => resolveAutoImageModel('vertex', ['gemini-3.1-flash-lite-image','gemini-2.5-flash-image'], '2K')).toThrow(/2K/);
   });
 
   it('recognizes compatible image aliases and preserves their exact advertised request IDs', () => {

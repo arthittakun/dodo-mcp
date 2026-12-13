@@ -18,11 +18,11 @@ DODO รองรับสร้างและแก้ภาพ ครอป/�
 
 ตั้งแต่ 1.8.0 การเรียกแบบ global ใช้ได้กับ client ที่ยืนยันตัวตนระดับ installation และมี OAuth scopes ตรงกับ operation รวม managed mode โดยไม่ตรวจรายการ client ของโปรเจกต์หรือขอ project trust approval การเปลี่ยนนี้มีผลกับ provider ที่เลือกไว้ก่อนอัปเกรดด้วย legacy login ที่ผูก root ต้อง reconnect ส่วน delegated agent ที่ถูกจำกัดโปรเจกต์ใช้ global ไม่ได้ ฟิลด์เดิม `enabled`, `allowImageUpload`, `projectIds` ยังรับเพื่อความเข้ากันได้ แต่ไม่ใช้จำกัดงานภาพอีก: ค่าที่อ่าน/บันทึกจะเป็น `enabled` ตามการเลือก connection, `allowImageUpload:true`, `projectIds:[]` ผลงานยังแยกตามผู้เรียกเดิม
 
-**Auto — ให้ AI เลือกโมเดลตามงาน** เป็นค่าเริ่มต้นของ config/preset ใหม่ AI เรียก `creative_models` เพื่ออ่านค่าตั้งและรายชื่อโมเดล แล้วส่ง Model ID ที่เหมาะกับงานในช่อง `model` ของคำขอ หากผู้ใช้ระบุโมเดล ให้ใช้ ID นั้น ส่วนค่าเริ่มต้นแบบเจาะจงจะใช้เมื่อไม่มีคำสั่งเลือกอย่างอื่น `mediaHint` มาจากชื่อโมเดล รายการ Vertex AI ทั้งสองวิธีเชื่อมต่อมาจาก DODO และระบุ `source: "catalog"` ส่วน connection อื่นโหลดรายการจาก provider เมื่อรองรับ
+**Auto — ให้ AI เลือกโมเดลตามงาน** เป็นค่าเริ่มต้นของ config/preset ใหม่ AI เรียก `creative_models` เพื่ออ่านค่าตั้งและรายชื่อโมเดล แล้วส่ง Model ID ที่เหมาะกับงานในช่อง `model` ของคำขอ หากผู้ใช้ระบุโมเดล ให้ใช้ ID นั้น ส่วนค่าเริ่มต้นแบบเจาะจงจะใช้เมื่อไม่มีคำสั่งเลือกอย่างอื่น `mediaHint` มาจากชื่อโมเดล ดูที่มาของรายชื่อโมเดลและความละเอียดที่รองรับใน [Vertex AI](#vertex-ai)
 
 `creative_models` ใช้ `query`, `limit`, `cursor` เพื่อค้นและอ่านหน้าถัดไปได้ คืนเฉพาะข้อมูลโมเดล ไม่มี API URL หรือคีย์ หากปลายทางไม่รองรับ model-list ยังส่ง ID ที่ทราบเองได้และไม่บังคับให้ ID อยู่ในรายการ hardcoded สำหรับ Gemini native ระบบตัด `models/` นำหน้า ID ก่อนเรียก API
 
-หาก client ไม่ส่ง `model` หรือส่ง `auto` DODO จะใช้โมเดลเริ่มต้นที่บันทึกไว้ เมื่อค่าที่บันทึกคือ Auto ระบบเลือกโมเดลภาพที่รู้จักจากรายการของ connection โดย Vertex AI เลือก `gemini-3.1-flash-image` เป็นอันดับแรก หากไม่มีตัวเลือกที่รู้จักให้ส่ง Model ID เอง ผล `creative_job.model` แสดงโมเดลที่ใช้จริง หากเกิดข้อผิดพลาดระบบจะคงผลคำขอเดิมเพื่อป้องกันการส่งงานเสียเงินซ้ำ
+หาก client ไม่ส่ง `model` หรือส่ง `auto` DODO จะใช้โมเดลเริ่มต้นที่บันทึกไว้ เมื่อค่าที่บันทึกคือ Auto ระบบเลือกโมเดลภาพที่รู้จักจากรายการของ connection หากไม่มีตัวเลือกที่รู้จักให้ส่ง Model ID เอง ผล `creative_job.model` แสดงโมเดลที่ใช้จริง หากเกิดข้อผิดพลาดระบบจะคงผลคำขอเดิมเพื่อป้องกันการส่งงานเสียเงินซ้ำ
 
 เลือก connection แล้วกด **แก้ไข connection ที่เลือก** เพื่อเปลี่ยนชื่อ, URL, protocol, model หรือวิธีเก็บคีย์ ช่องคีย์ไม่เติมค่ากลับจาก server เว้นว่างได้เมื่อคง URL/protocol/storage/ชื่อตัวแปร Env เดิม หากเปลี่ยนค่าใดค่าหนึ่งต้องกรอกคีย์ใหม่ก่อนบันทึก ระบบไม่ส่งคีย์เดิมต่อไปยัง endpoint ใหม่
 
@@ -42,23 +42,94 @@ Session key อยู่ในหน่วยความจำและต้�
 |---|---|---|
 | OpenAI / OpenAI-compatible Images | `https://api.openai.com/v1` · Auto | `POST /images/generations`, multipart `POST /images/edits`; Bearer key |
 | Google Gemini / Gemini Interactions | `https://generativelanguage.googleapis.com/v1beta` · Auto | `POST /interactions`; `x-goog-api-key`, inline PNG |
-| Google Cloud Vertex AI (Express) | `https://aiplatform.googleapis.com/v1` · Auto | `POST /publishers/google/models/{model}:generateContent` พร้อม Express API key และผลภาพแบบ inline |
-| Google Cloud Vertex AI (Service Account JSON) | Location `global` · Auto | `POST /v1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent` พร้อม OAuth access token และผลภาพแบบ inline |
+| Google Cloud Vertex AI (Express) | `https://aiplatform.googleapis.com/v1` · Auto | `POST /publishers/google/models/{model}:{method}` ด้วย Express API key |
+| Google Cloud Vertex AI (Service Account JSON) | Location `global` · Auto | `POST /v1/projects/{project}/locations/{location}/publishers/google/models/{model}:{method}` ด้วย OAuth access token |
 | Custom / API ภายนอก | เจ้าของกรอก URL · Auto หรือ Model ID เอง | เลือกรูปแบบ OpenAI-compatible Images หรือ Gemini Interactions ให้ตรงกับปลายทาง |
 
 เลือกรูปแบบตาม API ที่บริการนั้นรับจริง ไม่เดาจากชื่อ provider หรือชื่อโมเดล ตัวอย่างเช่น gateway ที่ให้โมเดล Gemini ผ่าน `/images/generations` ต้องเลือก OpenAI-compatible Images ส่วน Gemini native ใช้ Interactions โหลดรายชื่อ Gemini แล้วระบบตัด `models/` ออกจากชื่อ resource เพื่อใช้เป็น Model ID AI เลือก ID ที่เหมาะกับงานจากรายชื่อจริงได้ ส่วนตัวสำรองสำหรับ client ที่ไม่ส่งโมเดลเลือกเฉพาะ image IDs ที่ระบบรู้จักและพบในรายการ การระบุ `model` รายคำขอไม่ถูกจำกัดด้วยรายชื่อสำรองนี้ และไม่เปลี่ยนค่า Model ID ที่บันทึกเอง
 
 อ่านรูปแบบและข้อจำกัดจาก [OpenAI image generation](https://developers.openai.com/api/docs/guides/image-generation) และ [Google Gemini image generation](https://aistudio.google.com/docs/image-generation) การรองรับวิดีโอต้องตรวจจากปลายทางที่เลือกเอง Gemini image protocol ไม่ถือว่ารองรับ video compatibility เอกสาร OpenAI Videos API เป็นข้อมูลรูปแบบเดิม ไม่ใช่การรับรองว่าปลายทางนั้นยังเปิดบริการ
 
-Vertex AI รองรับสร้างภาพและแก้ภาพจากภาพอ้างอิงผ่านโมเดล Gemini ใช้ `quality=auto` และขอภาพขนาด 1K โดยแปลงขนาดที่ระบุเป็นอัตราส่วน ผลลัพธ์จัดเก็บเป็น PNG ตามขนาดจริง ตัวเลือกโมเดลในหน้านี้แสดงเฉพาะรุ่นสร้างภาพจากรายการแนะนำของ DODO สำหรับการขอภาพพื้นโปร่งใส ลบพื้นหลัง แก้ภาพด้วย mask หรือสร้างวิดีโอ ให้เลือก provider อื่นที่รองรับงานนั้น [ตั้งค่าและทดสอบ Vertex AI](AI_PROVIDERS.md#google-cloud-vertex-ai)
+### Vertex AI
+
+ใน **Local Config → Providers & Profiles → Creative Media** เลือก connection ของ Vertex AI แล้วตั้งโมเดลและ **ความละเอียดภาพเริ่มต้น (Vertex AI)** กด **บันทึก Creative Media** เพื่อใช้กับงานถัดไป ถ้าต้องการใช้ Nano Banana 3 ให้เลือก **Service Account JSON** และตั้ง **Location** เป็น `global` ดู [วิธีเชื่อมต่อและตรวจสิทธิ์](AI_PROVIDERS.md#google-cloud-vertex-ai)
+
+- **Service Account** โหลดรายชื่อโมเดลภาพจาก Google อัตโนมัติ (`source: "vertex"`) หากไม่มีโมเดลภาพที่ตรงกับ Location หรือ Google ปฏิเสธการดูรายชื่อ (HTTP 403) DODO ใช้รายการสำรอง (`source: "catalog"`) หากได้โมเดลภาพแล้วและหน้าถัดไปตอบ HTTP 4xx/5xx ระบบเก็บผลที่ได้ไว้และแจ้ง `truncated: true` ยกเว้น HTTP 401 ซึ่งต้องตรวจข้อมูลรับรอง ส่วน **Express API Key** ใช้รายการใน DODO ตาม [รุ่นที่ Google เปิดให้ Express](https://docs.cloud.google.com/gemini/platform/models/start/express-mode#models)
+- **Auto** บน Service Account ที่ `global` เลือก `gemini-nano-banana-3` เป็นอันดับแรกเมื่อพบในรายชื่อ หากเคยบันทึก Model ID ไว้ ระบบยังใช้ค่านั้น การโหลดรายชื่อไม่สร้างภาพและไม่ยืนยันว่าบัญชีมีสิทธิ์ใช้ทุกรุ่น
+- **ความละเอียด** เริ่มที่ `1K` ดูค่าที่บันทึกไว้ใน `creative_models.imageSize` ได้ ส่ง `imageSize` ใน `image_generate` หรือ `image_edit` เพื่อเปลี่ยนเฉพาะงานนั้น ส่วน `size` กำหนดสัดส่วนภาพ โดย `1024x1024`, `1536x1024` และ `1024x1536` ตรงกับ `1:1`, `3:2` และ `2:3` ตามลำดับ เลือก `size: "auto"` เพื่อให้โมเดลกำหนดสัดส่วนเอง
+
+| Model ID พร้อมข้อมูลจาก Google | Location สำหรับ Service Account | `imageSize` ใน DODO |
+|---|---|---|
+| [`gemini-nano-banana-3`](https://docs.cloud.google.com/gemini/platform/models/guides/gemini-nano-banana-3) | `global` | `1K`, `2K`, `4K`, `8K` |
+| [`gemini-nano-banana-2.1`](https://docs.cloud.google.com/gemini/platform/models/gemini/nano-banana-2-1) | `global` | `1K`, `2K`, `4K` |
+| [`gemini-3-pro-image`](https://docs.cloud.google.com/gemini/platform/models/gemini/3-pro-image) | `global` | `1K`, `2K`, `4K` |
+| [`gemini-3.1-flash-image`](https://docs.cloud.google.com/gemini/platform/models/gemini/3-1-flash-image) | `global`, `us`, `eu` | `1K`, `2K`, `4K` |
+| [`gemini-3.1-flash-lite-image`](https://docs.cloud.google.com/gemini/platform/models/gemini/3-1-flash-lite-image) | `global` | `1K` |
+| [`gemini-2.5-flash-image`](https://docs.cloud.google.com/gemini/platform/models/gemini/2-5-flash-image) | `global` และบางภูมิภาค เช่น `us-central1`, `europe-west1` | `1K` |
+
+ตัวอย่างผ่าน Compact/Hybrid เมื่อเลือก Service Account ที่ `global` แล้ว เริ่มด้วยภาพแนวนอน 2K รอให้ `creative_job` คืนผล แล้วใช้ `resourceId` ของภาพนั้นในคำขอแก้ภาพเป็น 4K แต่ละงานมีค่าใช้จ่ายแยกกัน
+
+```text
+dodo_media(operation="image_generate", args={
+  prompt:"วาดตลาดริมน้ำตอนเช้าด้วยสีน้ำ",
+  model:"gemini-nano-banana-3", size:"1536x1024", imageSize:"2K",
+  idempotencyKey:"market-morning-0001"
+})
+dodo_media(operation="creative_job", args={jobId:"creative_…"})
+dodo_media(operation="image_edit", args={
+  images:[{resourceId:"res_…"}], prompt:"เปลี่ยนเป็นแสงยามเย็น คงองค์ประกอบเดิม",
+  model:"gemini-nano-banana-3", size:"1536x1024", imageSize:"4K",
+  idempotencyKey:"market-evening-0001"
+})
+```
+
+ใช้ `jobId` ของงานแก้ภาพกับ `creative_job` เพื่อรับผลอีกครั้ง ดูระดับความละเอียดที่ขอใน `imageSize` ชนิดไฟล์ใน `resource.mimeType` และขนาดภาพจริงใน `resource.metadata.width` กับ `resource.metadata.height` ภาพในแชตเป็นภาพตัวอย่าง
+
+| ความละเอียด | วิธีเรียก Vertex AI (`{method}`) | ไฟล์ผลลัพธ์ | ขนาดภาพสูงสุดหลังถอด Base64 |
+|---|---|---|---|
+| `1K`, `2K` | `generateContent` | PNG รองรับพื้นโปร่งใสเมื่อใช้ Nano Banana 3 ผ่าน Service Account ที่ `global` | 16 MiB |
+| `4K`, `8K` | `streamGenerateContent` | JPEG พื้นทึบ | 64 MiB |
+
+**พื้นโปร่งใส** ใช้ `gemini-nano-banana-3` ผ่าน Service Account ที่ `global` และส่ง `background: "transparent"` กับ `imageSize: "1K"` หรือ `"2K"` ได้ทั้งใน `image_generate` และ `image_edit` สำหรับงานแก้ภาพให้ใส่ภาพอ้างอิงใน `images` และเว้น `mask` ไว้ ถ้าบันทึกความละเอียดเริ่มต้นเป็น `4K` หรือ `8K` ให้ระบุความละเอียดสำหรับ PNG ในคำขอนั้นด้วย
+
+**ข้อจำกัดของ DODO** ช่อง `imageSize` ใช้กับ Vertex AI เท่านั้น เลือก `quality: "auto"` สำหรับการสร้างและแก้ภาพ ถ้าต้องการแก้ภาพด้วย `mask` ลบพื้นหลังด้วย `image_remove_background` หรือสร้างวิดีโอ ให้เลือก provider อื่นที่รองรับงานนั้น
+
+การแก้ภาพรับภาพอ้างอิง 1–4 ภาพ ขนาดรวมหลังแปลงเป็น PNG ไม่เกิน 16 MiB ส่วนภาพ 4K และ 8K ที่สร้างเก็บเป็น JPEG โดยไม่ย่อขนาด รองรับสูงสุด 72 ล้านพิกเซล ไฟล์ที่เก็บได้อาจใหญ่เกินขีดจำกัดของ `image_edit` หรือ `image_crop` หากต้องแก้ภาพหลายรอบ ควรเริ่มจากภาพ 1K หรือ 2K แล้วขอความละเอียดสูงในรอบสุดท้าย
+
+ภาพ 4K และ 8K อาจใช้เวลาหลายนาทีและมีค่าใช้จ่ายสูงขึ้น DODO รอคำตอบแบบสตรีมสูงสุด 6 นาที ภาพ 8K มีประมาณ 67 ล้านพิกเซลและอาจเกินเพดานไฟล์ 64 MiB แม้ได้รับผลจาก Google แล้ว ตรวจสถานะงานเดิมด้วย `creative_job` ก่อนส่งงานใหม่ ดู [ข้อจำกัดการสร้างภาพของ Google](https://docs.cloud.google.com/gemini/platform/models/capabilities/gemini-image-generation-limitations)
+
+#### Sprite sheet
+
+ตัวอย่างสร้าง PNG พื้นโปร่งใส 2K ที่มี 16 ท่าในตาราง 4×4 แล้วประกอบเป็น GIF ผ่าน [Gift engine ในเครื่อง](#แอนิเมชันวนลูปในเครื่อง-gift-engine) ใช้ Service Account ที่ `global` สำหรับขั้นตอนสร้างภาพ และติดตั้ง Gift ด้วย `dodo-media-setup --install-animation` ก่อนประกอบ GIF
+
+```text
+dodo_media(operation="image_generate", args={
+  model:"gemini-nano-banana-3", imageSize:"2K", size:"1024x1024",
+  background:"transparent",
+  prompt:"วาดสไปรต์แมวสีส้มโบกมือ 16 ท่าต่อเนื่องเป็นลูป 4 คอลัมน์ 4 แถว เรียงซ้ายไปขวาแล้วลงแถวถัดไป แต่ละช่องขนาดเท่ากัน เห็นตัวเต็มเพียงหนึ่งตัว ขนาดและแนวเท้าคงที่ เว้นขอบทุกด้าน พื้นหลังโปร่งใส ไม่มีเส้นตาราง เงา หรือตัวหนังสือ",
+  idempotencyKey:"cat-wave-sheet-0001"
+})
+dodo_media(operation="creative_job", args={jobId:"creative_…"})
+```
+
+รอให้งานเสร็จ ตรวจว่าภาพมีครบ 16 ท่า ไม่มีส่วนที่ล้ำข้ามช่อง แล้วใช้ `resource.resourceId` ของ PNG ในคำขอต่อไปนี้
+
+```text
+dodo_media(operation="animation_sprite", args={
+  resourceId:"res_…", motion:"wave", poses:16, format:"gif", maxSide:480,
+  idempotencyKey:"cat-wave-gif-0001"
+})
+```
+
+หากยังประมวลผลอยู่ ให้เรียก `animation_job` ด้วย `jobId` ของงานประกอบ GIF ขั้นตอนนี้ทำในเครื่อง การสั่งให้โมเดลวาดสไปรต์ใหม่เป็นงานแยกที่อาจมีค่าใช้จ่าย
 
 ## เครื่องมือ
 
 | Operation | ผลลัพธ์ |
 |---|---|
-| `creative_models` | อ่านค่าเริ่มต้นและรายชื่อโมเดลจาก API หรือรายการแนะนำของ DODO สำหรับ Vertex AI เพื่อให้ AI เลือกโมเดลตามงาน |
-| `image_generate` | สร้างภาพจาก `prompt` พร้อม `model` ที่เลือกได้ แล้วคืน `jobId` สำหรับอ่านผล PNG |
-| `image_edit` | สร้างภาพจากคำสั่งและภาพอ้างอิง 1–4 ภาพ แล้วคืน `jobId` ตัวเลือก `mask` ใช้ได้กับ OpenAI-compatible Images ที่รองรับ |
+| `creative_models` | อ่านค่าเริ่มต้นและรายชื่อโมเดลจาก provider หรือรายการสำรองที่ DODO เตรียมไว้สำหรับ Vertex AI เพื่อเลือกโมเดลตามงาน |
+| `image_generate` | สร้างภาพจาก `prompt` เลือก `model` และความละเอียด Vertex AI ด้วย `imageSize` ได้ แล้วคืน `jobId` |
+| `image_edit` | แก้ภาพด้วยคำสั่งและภาพอ้างอิง 1–4 ภาพ แล้วคืน `jobId` เลือก `imageSize` สำหรับ Vertex AI ได้ ส่วน `mask` ใช้ได้กับ OpenAI-compatible Images ที่รองรับ |
 | `image_crop` | ครอป 1–16 บริเวณด้วย `regions` หรือแบ่งเป็น `grid` แล้วคืน PNG resources ทันที |
 | `image_remove_background` | ส่งภาพที่เลือกเพื่อแยกวัตถุหลักบนพื้นโปร่งใส แล้วคืน `jobId` |
 | `video_generate` | สร้างวิดีโอจากข้อความ พร้อมภาพอ้างอิงที่เลือกได้ แล้วคืน `jobId` |
@@ -73,10 +144,9 @@ Vertex AI รองรับสร้างภาพและแก้ภาพ�
 | `animation_sprite` | ประกอบ pose sheet 4×2 หรือ 4×4 แบบโปร่งใสเป็นลูปเดินหรือโบกมือ |
 | `animation_job` | รับผลงานแอนิเมชันที่ยัง render อยู่ โดยไม่เริ่มงานใหม่ |
 | `animation_frames_plan` | เตรียมให้โมเดลสร้างภาพวาดเฟรม: ภาพนำทาง (ตัวละครในช่องแรก), mask, prompt ทีละช่อง และ layout ทำในเครื่อง ไม่เสียเงิน |
-| `image_edit` | วาดภาพใหม่จากภาพอ้างอิง 1–4 ภาพ พร้อม mask ที่ให้วาดเฉพาะบางส่วนได้ (งานเสียเงินหนึ่งครั้ง คืน `jobId`) |
 | `animation_banner` | แบนเนอร์ข้อความไทย/อังกฤษแบบนีออน มีป้ายสถานะ ดาวหางวิ่งรอบกรอบ และท่าขยับ 5 แบบ วาดด้วย Pillow + HarfBuzz ไม่ต้องใช้เบราว์เซอร์ |
 | `animation_scene` | ฉากหลายเลเยอร์: preset ระบบสุริยะ หรือฉากหลัง + เลเยอร์ภาพนิ่ง/ภาพเคลื่อนไหวสูงสุด 20 ชั้น เดินผ่าน โคจร หมุน หรือเต้น ส่งออก GIF/MP4 |
-| `media_save` | บันทึก resource ที่สร้างแล้วลงโปรเจกต์ ผ่าน hash checks และ journal/rollback เดิม (PNG/MP4 และผลแอนิเมชัน GIF/WebP/APNG/WebM/JSON) |
+| `media_save` | บันทึก resource ที่สร้างแล้วลงโปรเจกต์ ผ่าน hash checks และ journal/rollback เดิม (PNG/JPEG/MP4 และผลแอนิเมชัน GIF/WebP/APNG/WebM/JSON) |
 | `download_link_create` | สร้าง URL แบบ token สำหรับ resource ที่เป็นเจ้าของ เลือกอายุ 1, 2, 7, 14 หรือ 30 วัน |
 | `download_link_list` | ดู metadata ของลิงก์ที่เป็นเจ้าของ โดยไม่ส่ง token/URL กลับ |
 | `download_link_revoke` | ยกเลิกลิงก์ที่เป็นเจ้าของก่อนหมดอายุ |
@@ -99,9 +169,9 @@ dodo_media(operation="creative_job",args={jobId:"creative_…"})
 
 ใช้ `jobId` ที่ได้จริงจากคำขอแรกเพื่อรับผลจากงานเดิม ไม่เริ่มงานสร้างซ้ำเพื่อดูสถานะ
 
-รุ่น 1.12.0 มี Full 185 capabilities (ค่าเริ่มต้นซ่อน sub-agent 4 tools จึงเห็น 181), Compact 20 และ Hybrid 49 การสร้างลิงก์ใช้ HTTP server และ origin ที่ตั้งไว้ ไม่ต้องตั้ง provider หรือใช้คีย์ภาพเพิ่ม
+รุ่น 1.13.0 มี Full 185 capabilities (ค่าเริ่มต้นซ่อน sub-agent 4 tools จึงเห็น 181), Compact 20 และ Hybrid 49 การสร้างลิงก์ใช้ HTTP server และ origin ที่ตั้งไว้ ไม่ต้องตั้ง provider หรือใช้คีย์ภาพเพิ่ม
 
-งานสร้างภาพใช้ขนาด `1024x1024`, `1536x1024`, `1024x1536` หรือ `auto` รูปแบบ OpenAI ส่ง size/quality/background ตามที่เลือก ส่วน Gemini native รองรับ `quality=auto` และขอภาพระดับ `1K` โดยแปลง size เป็นอัตราส่วน `1:1`, `3:2`, `2:3` หรือปล่อยอัตโนมัติ ขนาด PNG ที่โมเดลคืนมาอาจต่างจากจำนวนพิกเซลใน size; metadata ของผลลัพธ์เป็นขนาดจริง Adapter สร้างวิดีโอรองรับ `1280x720`/`720x1280` และ 4, 8, 12, 16 หรือ 20 วินาทีตามปลายทาง ไม่มีการเปลี่ยนโมเดลหรือเรียกสร้างใหม่เพื่อเลี่ยงข้อผิดพลาดเอง
+งานสร้างภาพใช้ขนาด `1024x1024`, `1536x1024`, `1024x1536` หรือ `auto` รูปแบบ OpenAI ส่ง size/quality/background ตามที่เลือก ส่วน Gemini Interactions รองรับ `quality=auto` และขอภาพระดับ `1K` โดยแปลง size เป็นอัตราส่วน `1:1`, `3:2`, `2:3` หรือปล่อยอัตโนมัติ สำหรับ [Vertex AI](#vertex-ai) เลือกความละเอียดด้วย `imageSize` แยกจาก `size` ตรวจขนาดจริงจาก metadata ของผลลัพธ์ Adapter สร้างวิดีโอรองรับ `1280x720`/`720x1280` และ 4, 8, 12, 16 หรือ 20 วินาทีตามปลายทาง ไม่มีการเปลี่ยนโมเดลหรือเรียกสร้างใหม่เพื่อเลี่ยงข้อผิดพลาดเอง
 
 OpenAI-compatible Images ต้องคืน PNG แบบ `b64_json` ส่วน Gemini Interactions ต้องคืน inline base64 PNG และ Vertex AI ต้องคืน PNG หรือ JPEG ใน `inlineData` ระบบไม่ดาวน์โหลดภาพจาก URL ที่ปลายทางส่งกลับ ไม่ตาม redirect และไม่ส่ง credentials ต่อไปยัง URL อื่น การตั้งค่าผ่านหรือการที่ text chat ใช้ได้ไม่รับรอง operation ภาพ/วิดีโอ หากรูปแบบไม่รองรับจะรายงานปัญหาโดยไม่ส่งงานซ้ำ ดู [ขอบเขตการทดสอบ](TEST_REPORT.md)
 
@@ -238,7 +308,7 @@ dodo_media(
 
 ## งาน asynchronous และรีสตาร์ต
 
-`image_generate`, `image_remove_background`, `video_generate`, `video_edit` และ `video_extend` คืน `jobId` ก่อนงานเสร็จ จากนั้นเรียก `creative_job` ด้วย ID เดิม เมื่อสร้างภาพสำเร็จจะได้ resource ของ PNG พร้อม MCP image preview; วิดีโอสำเร็จจะได้ MP4 resource โดยไม่มีการอ้างว่า preview เป็นวิดีโอเต็ม
+`image_generate`, `image_edit`, `image_remove_background`, `video_generate`, `video_edit` และ `video_extend` คืน `jobId` ก่อนงานเสร็จ จากนั้นเรียก `creative_job` ด้วย ID เดิม เมื่อสร้างภาพสำเร็จจะได้ resource ของ PNG หรือ JPEG พร้อมภาพตัวอย่างใน MCP ส่วนงานวิดีโอที่สำเร็จจะได้ MP4 resource
 
 ส่งงานสร้างหนึ่งครั้งต่อหนึ่ง `idempotencyKey` หาก response หาย ให้ใช้ key และ args เดิมเพื่อรับ receipt เดิมได้แม้ DODO รีสตาร์ตแล้ว อย่าสร้าง key ใหม่เพียงเพื่อตรวจความคืบหน้า ไม่มี automatic retry ของงานที่อาจคิดเครดิต การอ่านสถานะวิดีโออ้าง remote render เดิมและไม่ส่ง create ใหม่
 
@@ -279,7 +349,7 @@ Owner `POST /api/ai/media` อัปเดตเฉพาะ field ที่ส�
 
 ผลสร้างและครอปเข้า immutable Resource Layer/CAS พร้อม `resourceId`, MIME, byte count, `sha256` และ expiry ใช้ `resource_preview` เพื่อดูภาพย่อ หรือ `resource_read_range` เพื่ออ่านไบต์แบบแบ่งช่วงไม่เกิน 256 KiB พร้อม resume token ภาพย่อไม่ใช่ไฟล์ต้นฉบับ ส่วน MP4 ให้ใช้ไบต์ของ resource หรือบันทึกไฟล์เพื่อเล่น
 
-`media_save` รับเฉพาะ PNG/MP4 ที่สร้างผ่านฟีเจอร์นี้ รวมถึง resource ของผู้เรียกที่สร้างแบบ global เมื่อต้องการเขียนลงโปรเจกต์ ให้รับ `workspaceId`/`workspaceEpoch` ของปลายทางจาก `project_overview` แล้วส่ง context นั้น ต้องมี `dodo:write` และ `dodo:exec`, ส่ง `expectedSha256` ของ resource และใช้ workspace-relative path ที่ลงท้าย `.png` หรือ `.mp4` หาก path มีไฟล์อยู่แล้ว ต้องส่ง `expectedHash` ของไฟล์เดิมด้วย ค่า hash ไม่ตรงจะไม่เขียนทับ
+`media_save` รับผลภาพ PNG/JPEG และวิดีโอ MP4 ที่สร้างผ่าน Creative Media รวมถึง resource ของผู้เรียกที่สร้างแบบ global เมื่อต้องการเขียนลงโปรเจกต์ ให้รับ `workspaceId`/`workspaceEpoch` ของปลายทางจาก `project_overview` แล้วส่ง context นั้น ต้องมี `dodo:write` และ `dodo:exec`, ส่ง `expectedSha256` ของ resource และใช้ workspace-relative path ที่ลงท้าย `.png`, `.jpg`, `.jpeg` หรือ `.mp4` ให้ตรงกับ MIME ของ resource หาก path มีไฟล์อยู่แล้ว ต้องส่ง `expectedHash` ของไฟล์เดิมด้วย ค่า hash ไม่ตรงจะไม่เขียนทับ
 
 ```text
 dodo_media(
@@ -294,6 +364,6 @@ dodo_media(
 )
 ```
 
-การบันทึกใช้ mutation queue, plan/journal, expected hashes และ rollback เดิม พร้อม byte budget ของ installation ไฟล์สื่อที่ดาวน์โหลดได้ไม่ได้หมายความว่าจะเขียนลงโปรเจกต์ได้เสมอ: หากเกิน budget ให้ใช้ bounded range สำหรับนำไฟล์ออก หรือให้เจ้าของปรับ budget ตามงาน Recovery อัตโนมัติที่สำรองไม่ได้ยังทำงานแบบ best-effort ตาม [Recovery](RECOVERY.md)
+การบันทึกใช้ mutation queue, plan/journal, expected hashes และ rollback เดิม พร้อม byte budget ของ installation หากภาพใหญ่เกินงบเขียนไฟล์ ให้ดาวน์โหลดไฟล์เต็มผ่าน `download_link_create` หรืออ่านทีละส่วนด้วย `resource_read_range` ได้โดยไม่ต้องสร้างภาพซ้ำ ดู [Recovery](RECOVERY.md)
 
 เอกสารนี้อธิบาย contract ของ implementation ไม่ใช่หลักฐานว่าได้ทดสอบทุกโมเดลหรือ live provider แล้ว ดูผลตรวจรับที่ [Test report](TEST_REPORT.md)

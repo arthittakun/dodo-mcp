@@ -7,13 +7,15 @@ import { DodoError } from '../../errors.js';
 import { addressClass } from '../../security/outboundAddress.js';
 import type { Provider } from '../ai/contracts.js';
 import { providerAuthHeaders, validateEndpoint } from '../ai/network.js';
-import { vertexModelAction } from '../ai/vertex.js';
+import { normalizeVertexModel, vertexModelAction } from '../ai/vertex.js';
 import { providerFailure } from './creativeDiagnostics.js';
-import { isCreativeConnection } from './creativeSettings.js';
+import { assertVertexSelection, isCreativeConnection, type VertexImageSize } from './creativeSettings.js';
 
 const MiB = 1024 * 1024;
 const IMAGE_CAP = 16 * MiB;
 const JSON_CAP = 24 * MiB;
+// 64 MiB JPEG plus Base64 expansion and the JSON stream envelope.
+const VERTEX_LARGE_JSON_CAP = 88 * MiB;
 const VIDEO_CAP = 64 * MiB;
 const DEADLINE_MS = 180000;
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -32,6 +34,7 @@ export interface CreativeImageInput {
   model: string;
   prompt: string;
   size: string;
+  imageSize?: VertexImageSize | undefined;
   quality: 'auto' | 'low' | 'medium' | 'high';
   background: 'auto' | 'opaque' | 'transparent';
 }
@@ -44,7 +47,6 @@ interface RequestBody { bytes: Buffer; contentType: string }
 
 export function assertVertexImageOptions(input: Pick<CreativeImageInput, 'quality' | 'background'>, masked = false): void {
   if (masked) throw new DodoError('NOT_SUPPORTED', 'Vertex AI image edits do not support masks');
-  if (input.background === 'transparent') throw new DodoError('NOT_SUPPORTED', 'Vertex AI image models do not support transparent backgrounds');
   if (input.quality !== 'auto') throw new DodoError('NOT_SUPPORTED', 'Vertex AI image generation requires quality=auto');
 }
 
@@ -79,7 +81,7 @@ export class CreativeProvider {
   private async request(suffix: string, body: RequestBody | undefined, cap: number, signal?: AbortSignal, beforeSend?: () => void): Promise<Buffer> {
     const base = validateEndpoint(this.connection, this.ports);
     const host = base.hostname.replace(/^\[|\]$/g, '');
-    const deadline = AbortSignal.timeout(DEADLINE_MS);
+    const deadline = AbortSignal.timeout(suffix.endsWith(':streamGenerateContent') ? 360_000 : DEADLINE_MS);
     const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const beforeFailure = () => new DodoError('CANCELED', 'creative media request canceled before sending', { detail: { phase: 'before_send', outcome: 'not_sent', retryable: false } });
     if (active.aborted) throw beforeFailure();
@@ -159,13 +161,18 @@ export class CreativeProvider {
     });
   }
 
-  private json(bytes: Buffer): Record<string, unknown> {
+  private parseJson(bytes: Buffer): unknown {
     const text = bytes.toString('utf8');
     if (text.includes(this.key)) throw new DodoError('FORBIDDEN', 'creative media response echoed a credential and was discarded');
     let value: unknown;
     try { value = JSON.parse(text) as unknown; } catch { throw new DodoError('NOT_SUPPORTED', 'creative media returned an unsupported JSON response'); }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new DodoError('NOT_SUPPORTED', 'creative media returned an unsupported JSON response');
     if (JSON.stringify(value).includes(this.key)) throw new DodoError('FORBIDDEN', 'creative media response echoed a credential and was discarded');
+    return value;
+  }
+
+  private json(bytes: Buffer): Record<string, unknown> {
+    const value = this.parseJson(bytes);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new DodoError('NOT_SUPPORTED', 'creative media returned an unsupported JSON response');
     return value as Record<string, unknown>;
   }
 
@@ -176,16 +183,16 @@ export class CreativeProvider {
     return this.png(item.b64_json);
   }
 
-  private decodeImage(encoded: string): Buffer {
-    if (encoded.length > Math.ceil(IMAGE_CAP / 3) * 4) throw new DodoError('RESOURCE_LIMIT', 'generated image exceeds 16 MiB');
+  private decodeImage(encoded: string, cap = IMAGE_CAP): Buffer {
+    if (encoded.length > Math.ceil(cap / 3) * 4) throw new DodoError('RESOURCE_LIMIT', `generated image exceeds ${cap / MiB} MiB`);
     const decoded = Buffer.from(encoded, 'base64');
-    if (decoded.length > IMAGE_CAP) throw new DodoError('RESOURCE_LIMIT', 'generated image exceeds 16 MiB');
+    if (decoded.length > cap) throw new DodoError('RESOURCE_LIMIT', `generated image exceeds ${cap / MiB} MiB`);
     if (decoded.toString('base64') !== encoded) throw new DodoError('NOT_SUPPORTED', 'creative media did not return a valid base64 image');
     return decoded;
   }
 
-  private png(encoded: string): CreativeImageResult {
-    const decoded = this.decodeImage(encoded);
+  private png(encoded: string, cap = IMAGE_CAP): CreativeImageResult {
+    const decoded = this.decodeImage(encoded, cap);
     if (!decoded.subarray(0, PNG_HEADER.length).equals(PNG_HEADER)) throw new DodoError('NOT_SUPPORTED', 'creative media did not return a supported PNG image');
     return { bytes: decoded, mimeType: 'image/png' };
   }
@@ -214,24 +221,53 @@ export class CreativeProvider {
   }
 
   private async vertexRequest(input: CreativeImageInput, images: readonly Buffer[], signal?: AbortSignal, beforeSend?: () => void): Promise<CreativeImageResult> {
-    const suffix = vertexModelAction(input.model, 'generateContent');
+    const model = normalizeVertexModel(input.model), imageSize = input.imageSize ?? '1K';
+    assertVertexSelection(this.connection, model, imageSize, input.background === 'transparent');
+    const large = imageSize === '4K' || imageSize === '8K';
+    const suffix = vertexModelAction(model, large ? 'streamGenerateContent' : 'generateContent');
     const aspectRatio = input.size === '1536x1024' ? '3:2' : input.size === '1024x1536' ? '2:3' : input.size === '1024x1024' ? '1:1' : undefined;
     const prompt = input.background === 'opaque' ? `${input.prompt}\nUse a fully opaque background.` : input.prompt;
     const parts = [{ text: prompt }, ...images.map(image => ({ inlineData: { mimeType: 'image/png', data: image.toString('base64') } }))];
+    const imageConfig = {
+      ...(model === 'gemini-2.5-flash-image' ? {} : { imageSize }),
+      ...(aspectRatio ? { aspectRatio } : {}),
+      ...(input.background === 'transparent' ? { background: 'TRANSPARENT', imageOutputOptions: { mimeType: 'image/png' } } : {}),
+      ...(large ? { imageOutputOptions: { mimeType: 'image/jpeg', compressionQuality: 94 } } : {}),
+    };
     const bytes = Buffer.from(JSON.stringify({
       contents: [{ role: 'user', parts }],
-      generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { imageSize: '1K', ...(aspectRatio ? { aspectRatio } : {}) } },
+      generationConfig: { responseModalities: input.background === 'transparent' ? ['IMAGE'] : ['TEXT', 'IMAGE'], imageConfig },
     }));
-    const response = this.json(await this.request(suffix, { bytes, contentType: 'application/json' }, JSON_CAP, signal, beforeSend));
-    const candidate = Array.isArray(response.candidates) && response.candidates.length === 1 ? record(response.candidates[0]) : {};
-    const output = record(candidate.content).parts;
-    if (candidate.finishReason !== 'STOP' || !Array.isArray(output)) throw new DodoError('NOT_SUPPORTED', 'Vertex AI image generation did not complete with usable content');
-    const inline = output.map(record).filter(part => part.thought !== true && part.inlineData !== undefined).map(part => record(part.inlineData));
-    const image = inline.length === 1 ? inline[0] : undefined;
+    const response = this.parseJson(await this.request(suffix, { bytes, contentType: 'application/json' }, large || imageSize === '2K' || input.background === 'transparent' ? VERTEX_LARGE_JSON_CAP : JSON_CAP, signal, beforeSend));
+    // The REST streaming endpoint returns a JSON array. The final STOP may arrive
+    // separately from the image. Never return a partial image or a thought.
+    const chunks = large && Array.isArray(response) ? response : [response];
+    const incomplete = () => new DodoError('NOT_SUPPORTED', 'Vertex AI image generation did not complete with usable content');
+    if (chunks.length > 1024) throw incomplete();
+    let image: Record<string, unknown> | undefined, complete = false;
+    for (const chunk of chunks) {
+      const item = record(chunk);
+      if (item.error || item.promptFeedback && record(item.promptFeedback).blockReason) throw incomplete();
+      if (!item.candidates && large && item.usageMetadata) continue;
+      if (!Array.isArray(item.candidates) || item.candidates.length !== 1 || complete) throw incomplete();
+      const candidate = record(item.candidates[0]);
+      if ((candidate.index !== undefined && candidate.index !== 0) || (candidate.finishReason && candidate.finishReason !== 'STOP')) throw incomplete();
+      const output = record(candidate.content).parts;
+      if (Array.isArray(output)) {
+        for (const part of output.map(record)) {
+          if (part.thought === true || part.inlineData === undefined) continue;
+          if (image) throw incomplete();
+          image = record(part.inlineData);
+        }
+      }
+      complete = candidate.finishReason === 'STOP';
+    }
+    if (!complete) throw incomplete();
     if (typeof image?.data !== 'string') throw new DodoError('NOT_SUPPORTED', 'Vertex AI must return one inline image');
-    if (image.mimeType === 'image/png') return this.png(image.data);
+    const cap = large ? 64 * MiB : input.background === 'transparent' ? 32 * MiB : IMAGE_CAP;
+    if (image.mimeType === 'image/png') return this.png(image.data, cap);
     if (image.mimeType === 'image/jpeg') {
-      const decoded = this.decodeImage(image.data);
+      const decoded = this.decodeImage(image.data, cap);
       if (decoded.subarray(0, JPEG_HEADER.length).equals(JPEG_HEADER)) return { bytes: decoded, mimeType: 'image/jpeg' };
     }
     throw new DodoError('NOT_SUPPORTED', 'Vertex AI did not return a supported PNG or JPEG image');

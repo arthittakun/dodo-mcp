@@ -3,14 +3,56 @@ import type { Provider } from './contracts.js';
 
 export const VERTEX_BASE_URL = 'https://aiplatform.googleapis.com/v1';
 
-// Suggestions are independent of project permissions and availability in a given location.
-export const VERTEX_IMAGE_MODELS = ['gemini-3.1-flash-image', 'gemini-3-pro-image'] as const;
+// Preference order for Auto. Publisher discovery can also return newer IDs.
+export const VERTEX_IMAGE_MODELS = [
+  'gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image',
+  'gemini-3-pro-image', 'gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image',
+] as const;
+// Express has no publishers.models.list method and supports only a subset.
+// https://docs.cloud.google.com/gemini/platform/models/start/express-mode
+export const VERTEX_EXPRESS_IMAGE_MODELS = ['gemini-3.1-flash-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image'] as const;
+// https://docs.cloud.google.com/gemini/platform/models/gemini/2-5-flash-image
+const FLASH_25_IMAGE_REGIONS = new Set([
+  'us-central1', 'us-east1', 'us-east4', 'us-east5', 'us-south1', 'us-west1', 'us-west4',
+  'europe-central2', 'europe-north1', 'europe-southwest1', 'europe-west1', 'europe-west4', 'europe-west8',
+]);
+
+export function isVertexImageModel(id: string): boolean {
+  return /^gemini-[a-z0-9_.-]+$/i.test(id) && /[-_.](?:image|nano[-_.]?banana)(?:[-_.]|$)/i.test(id)
+    && !/[-_.](?:embedding|video|caption|image-to-text)(?:[-_.]|$)/i.test(id);
+}
+
+/** Exclude known incompatible locations. An unrecognized ID still needs provider verification. */
+export function vertexImageModelAvailable(connection: Provider, id: string): boolean {
+  const normalized = normalizeVertexModel(id).toLowerCase();
+  const known = VERTEX_IMAGE_MODELS.find(model => normalized === model || normalized.startsWith(model + '-'));
+  if (!known) return true;
+  if (!connection.vertexAuth) return VERTEX_EXPRESS_IMAGE_MODELS.some(model => model === known);
+  const location = connection.vertexLocation ?? 'global';
+  if (location === 'global') return true;
+  if (location === 'us' || location === 'eu') return known === 'gemini-3.1-flash-image';
+  return known === 'gemini-2.5-flash-image' && FLASH_25_IMAGE_REGIONS.has(location);
+}
+
 export function vertexCatalog(connection: Provider) {
-  const textModels = ['gemini-3-flash-preview', 'gemini-3.1-pro-preview', connection.vertexAuth ? 'gemini-3.5-flash' : 'gemini-2.5-flash'];
+  const textModels = connection.vertexAuth
+    ? connection.vertexLocation === 'global' ? ['gemini-3-flash-preview', 'gemini-3.1-pro-preview', 'gemini-3.5-flash'] : ['gemini-2.5-flash']
+    : ['gemini-3-flash-preview', 'gemini-3.1-pro-preview', 'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
   return [
-    ...VERTEX_IMAGE_MODELS.map(id => ({ id, mediaHint: 'image' as const })),
+    ...VERTEX_IMAGE_MODELS.filter(id => vertexImageModelAvailable(connection, id)).map(id => ({ id, mediaHint: 'image' as const })),
     ...textModels.map(id => ({ id, mediaHint: 'unknown' as const })),
   ];
+}
+
+export function vertexPublisherModelsPath(pageToken?: string): string {
+  const parameters = new URLSearchParams({ pageSize: '100' });
+  if (pageToken) parameters.set('pageToken', pageToken);
+  return 'publishers/google/models?' + parameters.toString();
+}
+
+/** Accept only concrete model names returned under Google's publisher. */
+export function vertexPublisherModelId(name: unknown): string {
+  return typeof name === 'string' ? /^publishers\/google\/models\/([a-zA-Z0-9][a-zA-Z0-9_.-]{0,199})$/.exec(name)?.[1] ?? '' : '';
 }
 
 /** Construct only Google-owned endpoints from the verified project and selected location. */
@@ -30,6 +72,6 @@ export function normalizeVertexModel(model: string): string {
   return id;
 }
 
-export function vertexModelAction(model: string, action: 'generateContent' | 'countTokens'): string {
+export function vertexModelAction(model: string, action: 'generateContent' | 'streamGenerateContent' | 'countTokens'): string {
   return `publishers/google/models/${normalizeVertexModel(model)}:${action}`;
 }

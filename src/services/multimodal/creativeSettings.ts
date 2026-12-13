@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Provider } from '../ai/contracts.js';
-import { VERTEX_BASE_URL, VERTEX_IMAGE_MODELS } from '../ai/vertex.js';
+import { VERTEX_BASE_URL, VERTEX_IMAGE_MODELS, isVertexImageModel, vertexImageModelAvailable } from '../ai/vertex.js';
 import { DodoError } from '../../errors.js';
 
 /** Public defaults only. Private test endpoints and credentials never belong in this configuration. */
@@ -30,8 +30,33 @@ const COMPATIBLE_IMAGE_MODELS = [
 
 const IMAGE_PROTOCOLS: readonly Provider['protocol'][] = ['responses', 'chat-completions', 'gemini', 'vertex'];
 
+export const VertexImageSize = z.enum(['1K', '2K', '4K', '8K']);
+export type VertexImageSize = z.infer<typeof VertexImageSize>;
+const NANO_BANANA_3 = 'gemini-nano-banana-3';
+const fixedResolution = ['gemini-2.5-flash-image', 'gemini-3.1-flash-lite-image'];
+
+function supportsVertexSize(id: string, size: VertexImageSize): boolean {
+  if (size === '1K') return true;
+  if (size === '8K') return id === NANO_BANANA_3;
+  return !fixedResolution.some(name => id.toLowerCase() === name || id.toLowerCase().startsWith(name + '-'));
+}
+
+/** Reject known unsupported combinations before reserving a paid job. */
+export function assertVertexSelection(connection: Provider, model: string, size: VertexImageSize, transparent = false): void {
+  if (!VertexImageSize.safeParse(size).success) throw new DodoError('INVALID_INPUT', 'choose imageSize 1K, 2K, 4K or 8K');
+  if (size === '8K' && (!connection.vertexAuth || connection.vertexLocation !== 'global' || (model !== 'auto' && model !== NANO_BANANA_3))) {
+    throw new DodoError('NOT_SUPPORTED', '8K requires gemini-nano-banana-3 with a Vertex service account in global');
+  }
+  if (model === 'auto') return;
+  if (transparent && (model !== NANO_BANANA_3 || size === '4K' || size === '8K')) {
+    throw new DodoError('NOT_SUPPORTED', 'transparent Vertex PNGs require gemini-nano-banana-3 at 1K or 2K');
+  }
+  if (!supportsVertexSize(model, size)) throw new DodoError('NOT_SUPPORTED', 'this Vertex image model supports only 1K output');
+  if (!vertexImageModelAvailable(connection, model)) throw new DodoError('NOT_SUPPORTED', 'this image model is unavailable for the selected Vertex authentication or location');
+}
+
 /** Pick one recognized image model from discovery, without retrying paid requests. */
-export function resolveAutoImageModel(protocol: Provider['protocol'], ids: readonly string[]): string {
+export function resolveAutoImageModel(protocol: Provider['protocol'], ids: readonly string[], imageSize: VertexImageSize = '1K'): string {
   if (!IMAGE_PROTOCOLS.includes(protocol)) throw new DodoError('NOT_SUPPORTED', 'Auto image selection requires a supported image protocol; select an image connection first');
   const preferences: readonly string[] = protocol === 'vertex' ? VERTEX_IMAGE_MODELS : protocol === 'gemini' ? GEMINI_IMAGE_MODELS : COMPATIBLE_IMAGE_MODELS;
   const nativeGoogle = protocol === 'gemini' || protocol === 'vertex';
@@ -40,9 +65,13 @@ export function resolveAutoImageModel(protocol: Provider['protocol'], ids: reado
   let selected: string | undefined, selectedRank = Number.POSITIVE_INFINITY;
   for (const id of candidates) {
     const canonical = nativeGoogle ? id.toLowerCase() : id.toLowerCase().replace(/^(?:openai|google)\//, '');
-    const rank = preferences.indexOf(canonical);
+    if (protocol === 'vertex' && !supportsVertexSize(canonical, imageSize)) continue;
+    let rank = preferences.indexOf(canonical);
+    // A newly advertised Gemini image model can be used even before a catalog update.
+    if (rank < 0 && protocol === 'vertex' && isVertexImageModel(canonical)) rank = preferences.length;
     if (rank >= 0 && rank < selectedRank) { selected = id; selectedRank = rank; }
   }
+  if (selected === undefined && protocol === 'vertex') throw new DodoError('NOT_SUPPORTED', `Auto could not find a Vertex image model for ${imageSize}. Change the resolution or choose a supported Model ID manually`);
   if (selected === undefined) throw new DodoError('NOT_SUPPORTED', 'Auto could not find a recognized image model in this connection; choose a supported Model ID manually');
   return selected;
 }
@@ -62,6 +91,7 @@ export const CreativeSettingsInput = z.object({
   enabled: z.boolean().default(false),
   connectionId: z.string().regex(/^ai_[a-z0-9_-]{8,64}$/).nullable().default(null),
   imageModel: Model.default(CREATIVE_MEDIA_DEFAULTS.imageModel),
+  imageSize: VertexImageSize.default('1K'),
   videoEnabled: z.boolean().default(false),
   videoModel: z.union([Model, z.literal('')]).default(CREATIVE_MEDIA_DEFAULTS.videoModel),
   allowImageUpload: z.boolean().default(false),
@@ -72,6 +102,7 @@ export const CreativeSettingsPatchInput = z.object({
   enabled: z.boolean().optional(),
   connectionId: z.string().regex(/^ai_[a-z0-9_-]{8,64}$/).nullable().optional(),
   imageModel: Model.optional(),
+  imageSize: VertexImageSize.optional(),
   videoEnabled: z.boolean().optional(),
   videoModel: z.union([Model, z.literal('')]).optional(),
   allowImageUpload: z.boolean().optional(),

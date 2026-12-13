@@ -1,5 +1,12 @@
 # DODO MCP — Release Notes
 
+## 1.13.0 — Vertex AI model discovery and image resolution
+
+- Discover Gemini image models from Model Garden with a Vertex AI service account. DODO keeps a fallback catalog and uses the catalog for Express connections.
+- Auto prefers Nano Banana 3 for service accounts in `global`. Choose `1K`, `2K`, `4K` or `8K` in Creative Media or pass `imageSize` to `image_generate` and `image_edit`. Only Nano Banana 3 in `global` supports `8K` in DODO.
+- Generate or edit transparent PNGs at 1K and 2K with Nano Banana 3 on a global service account. See the [16-pose GIF workflow](CREATIVE_MEDIA.md#sprite-sheet).
+- Save opaque 4K and 8K JPEG results with `.jpg` or `.jpeg`. See [release details](RELEASE_1.13.0.md) and the [model and resolution guide](CREATIVE_MEDIA.md#vertex-ai).
+
 ## 1.12.0 — Google Cloud Vertex AI
 
 - Connect Agent Profiles and Creative Media to Vertex AI with an Express API key or a Service Account JSON upload in Local Config.

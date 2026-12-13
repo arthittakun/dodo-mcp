@@ -6,6 +6,8 @@ import { loadSharpBackend } from '../multimodal/sharpBackend.js';
 import type { ResourceMetadataData } from './contracts.js';
 
 const MAX_IMAGE_PIXELS = 64 * 1024 * 1024;
+// An 8K image has about 67 MP, with rounding to model-dependent tile sizes.
+export const GENERATED_IMAGE_PIXELS = 72_000_000;
 
 function assertRasterFileHeader(file: string): void {
   const header = Buffer.alloc(12);
@@ -44,11 +46,11 @@ export async function inspectResourceFile(file: string, mimeType: string): Promi
   if (mimeType === 'application/wasm') return { format: 'wasm' };
   return {};
 }
-export async function imagePreview(file: string, maxEdge: number): Promise<{ bytes: Buffer; mimeType: 'image/jpeg'; width: number; height: number }> {
+export async function imagePreview(file: string, maxEdge: number, generated = false): Promise<{ bytes: Buffer; mimeType: 'image/jpeg'; width: number; height: number }> {
   try {
     const sharp = await loadSharpBackend();
     assertRasterFileHeader(file);
-    const converted = await sharp(file, { limitInputPixels: MAX_IMAGE_PIXELS, sequentialRead: true, failOn: 'error' })
+    const converted = await sharp(file, { limitInputPixels: generated ? GENERATED_IMAGE_PIXELS : MAX_IMAGE_PIXELS, sequentialRead: true, failOn: 'error' })
       .rotate()
       .resize({ width: maxEdge, height: maxEdge, fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 82, mozjpeg: true })

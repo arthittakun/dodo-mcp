@@ -112,7 +112,10 @@ STDIO default ยัง Full; HTTP default ยัง Compact Refresh/recreate MC
 AI Providers มีแปด presets รองรับ Responses, Gemini Interactions, Vertex AI GenerateContent,
 Anthropic, Chat Completions และ Ollama Native บัญชี Vertex AI เลือกใช้ Express API key
 หรือ Service Account JSON ได้ทั้งงาน Agent และ Creative Media สิทธิ์โมเดลขึ้นอยู่กับบัญชี
-และ Location ที่เลือก ดู [วิธีตั้งค่า](AI_PROVIDERS.md#google-cloud-vertex-ai) และ
+และ Location ที่เลือก หากต้องการขอภาพ `8K` ให้ใช้ Service Account ที่ `global` เลือก
+Nano Banana 3 หรือ Auto และรีเฟรช schema เพื่อส่ง `imageSize` ใน `image_generate`
+หรือ `image_edit` ได้ ดู [วิธีตั้งค่า](AI_PROVIDERS.md#google-cloud-vertex-ai)
+[รุ่นและความละเอียด](CREATIVE_MEDIA.md#vertex-ai) และ
 [ขอบเขตการทดสอบรายแพลตฟอร์ม](TEST_REPORT.md)
 
 ## 1.3.2 validation scope

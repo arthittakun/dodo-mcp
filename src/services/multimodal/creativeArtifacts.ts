@@ -8,7 +8,7 @@ import { renameWithRetry, removeWithRetry } from '../../platform/fsRetry.js';
 import { sha256Bytes } from '../../util/hash.js';
 import { ResourceMetadata, type ResourceMetadataData } from '../resources/contracts.js';
 
-const Receipt = z.object({ version: z.literal(1), workspaceId: z.string(), owner: z.string(), jobId: z.string(), mimeType: z.enum(['image/png', 'video/mp4']), hash: z.string().regex(/^sha256:[a-f0-9]{64}$/), bytes: z.number().int().min(1).max(64 * 1024 * 1024), metadata: ResourceMetadata }).strict();
+const Receipt = z.object({ version: z.literal(1), workspaceId: z.string(), owner: z.string(), jobId: z.string(), mimeType: z.enum(['image/png', 'image/jpeg', 'video/mp4']), hash: z.string().regex(/^sha256:[a-f0-9]{64}$/), bytes: z.number().int().min(1).max(64 * 1024 * 1024), metadata: ResourceMetadata }).strict();
 
 /** Private durable provider-output outbox. It never contains credentials, prompts or endpoint URLs. */
 export class CreativeArtifacts {
@@ -37,13 +37,13 @@ export class CreativeArtifacts {
       return bytes;
     } finally { fs.closeSync(fd); }
   }
-  write(workspaceId: string, owner: string, jobId: string, bytes: Buffer, mimeType: 'image/png' | 'video/mp4', metadata: ResourceMetadataData): void {
+  write(workspaceId: string, owner: string, jobId: string, bytes: Buffer, mimeType: 'image/png' | 'image/jpeg' | 'video/mp4', metadata: ResourceMetadataData): void {
     const directory = this.directory(jobId); ensurePrivateDirectory(directory);
     const value = Receipt.parse({ version: 1, workspaceId, owner, jobId, bytes: bytes.length, mimeType, hash: sha256Bytes(bytes), metadata });
     this.atomic(path.join(directory, 'output.bin'), bytes);
     this.atomic(path.join(directory, 'receipt.json'), Buffer.from(JSON.stringify(value)));
   }
-  read(workspaceId: string, owner: string, jobId: string, expectedMime?: 'image/png' | 'video/mp4'): { bytes: Buffer; mimeType: 'image/png' | 'video/mp4'; metadata: ResourceMetadataData } | undefined {
+  read(workspaceId: string, owner: string, jobId: string, expectedMime?: 'image/png' | 'image/jpeg' | 'video/mp4'): { bytes: Buffer; mimeType: 'image/png' | 'image/jpeg' | 'video/mp4'; metadata: ResourceMetadataData } | undefined {
     const directory = this.directory(jobId);
     if (!fs.existsSync(path.join(directory, 'receipt.json'))) {
       const binary = path.join(directory, 'output.bin');
@@ -53,9 +53,11 @@ export class CreativeArtifacts {
       assertPrivatePath(directory, true); const stat = assertPrivatePath(binary);
       if (stat.size < 12 || stat.size > 64 * 1024 * 1024) throw new DodoError('FILE_CHANGED', 'incomplete creative output cannot be recovered');
       const bytes = this.readPrivate(binary, 64 * 1024 * 1024);
-      const valid = expectedMime === 'image/png' ? bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) : bytes.subarray(4, 8).toString('ascii') === 'ftyp';
+      const valid = expectedMime === 'image/png' ? bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
+        : expectedMime === 'image/jpeg' ? bytes.subarray(0, 3).equals(Buffer.from([0xff,0xd8,0xff]))
+          : bytes.subarray(4, 8).toString('ascii') === 'ftyp';
       if (!valid) throw new DodoError('FILE_CHANGED', 'creative output does not match the owned job type');
-      const metadata = { format: expectedMime === 'image/png' ? 'png' : 'mp4' };
+      const metadata = { format: expectedMime === 'image/png' ? 'png' : expectedMime === 'image/jpeg' ? 'jpeg' : 'mp4' };
       this.atomic(path.join(directory, 'receipt.json'), Buffer.from(JSON.stringify(Receipt.parse({ version: 1, workspaceId, owner, jobId, bytes: bytes.length, mimeType: expectedMime, hash: sha256Bytes(bytes), metadata }))));
     }
     assertPrivatePath(directory, true);

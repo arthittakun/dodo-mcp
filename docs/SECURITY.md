@@ -361,7 +361,9 @@ Private/LAN ต้อง opt-in; DNS ตรวจทุก address แล้ว 
 สำหรับ Vertex AI เจ้าของอัปโหลด Service Account JSON ขนาดสูงสุด 32 KiB ผ่าน Local Config
 DODO อ่าน Project ID และเก็บข้อมูลที่ใช้ลงนามในที่เก็บข้อมูลรับรองที่เลือก หน้าเว็บแสดง
 Project ID, Location และสถานะการเชื่อมต่อ การขอ token ส่ง JWT ที่ลงนามให้ Google OAuth
-แล้วใช้ access token อายุสั้นกับ Vertex AI ของโปรเจกต์นั้นเท่านั้น คีย์ส่วนตัวอยู่บนเครื่อง
+แล้วใช้ access token อายุสั้นกับ Vertex AI บนโฮสต์ของ Google ตาม Location ที่เลือก
+การค้นหาโมเดลอ่านรายการจาก Model Garden ของ Google ในระดับ publisher
+การนับ token และสร้างภาพใช้ปลายทางของโปรเจกต์และ Location ที่ระบุ คีย์ส่วนตัวอยู่บนเครื่อง
 ที่รัน DODO วิธีเก็บแบบ Env ใช้ Base64url ที่แปลงกลับได้ ผู้ที่อ่านไฟล์หรือสำเนาใน
 installation checkpoint ได้จึงเข้าถึงคีย์ได้ด้วย ควรปกป้องไฟล์ต้นฉบับและ checkpoint
 ด้วยสิทธิ์เดียวกับคลังข้อมูลรับรอง [วิธีตั้งค่า Vertex AI](AI_PROVIDERS.md#google-cloud-vertex-ai)

@@ -8,9 +8,9 @@ import { defaultEnvVariable, validateEnvVariable } from './envCredentials.js';
 import { AILimits, PRESETS, ProviderInput, ProfileInput, ProjectAIInput, type Provider, type Profile, type ProjectAI } from './contracts.js';
 import { validateEndpoint, providerRequest, waitForProvider } from './network.js';
 import { generate } from './adapters.js';
-import { normalizeVertexModel, vertexCatalog, vertexModelAction, VERTEX_BASE_URL, VERTEX_IMAGE_MODELS } from './vertex.js';
+import { isVertexImageModel, normalizeVertexModel, vertexCatalog, vertexImageModelAvailable, vertexModelAction, vertexPublisherModelId, vertexPublisherModelsPath, VERTEX_BASE_URL } from './vertex.js';
 import { isVertexCredential, parseVertexServiceAccount, VertexAccessTokens } from './vertexServiceAccount.js';
-import { CREATIVE_IMAGE_PRESETS, CREATIVE_MEDIA_DEFAULTS, CreativeModelId, CreativeSettingsInput, CreativeSettingsPatchInput, isCreativeConnection, supportsCreativeVideoConnection, type CreativeSettings } from '../multimodal/creativeSettings.js';
+import { assertVertexSelection, CREATIVE_IMAGE_PRESETS, CREATIVE_MEDIA_DEFAULTS, CreativeModelId, CreativeSettingsInput, CreativeSettingsPatchInput, isCreativeConnection, supportsCreativeVideoConnection, type CreativeSettings } from '../multimodal/creativeSettings.js';
 export class AISettings {
   readonly credentials: AICredentials;
   private readonly vertexTokens = new VertexAccessTokens();
@@ -58,14 +58,17 @@ export class AISettings {
       if (expected !== undefined && expected !== current.revision) throw new DodoError('CONFLICT', 'Creative Media changed in another session; refresh and apply your changes again', { detail: { currentRevision: current.revision }, recovery: 'Refresh Creative Media to review the latest settings before saving' });
       const { revision: _revision, ...saved } = current;
       const value = CreativeSettingsInput.parse({ ...saved, ...patch, ...(patch.connectionId === null ? { videoEnabled: false, enabled: false } : {}) });
+      const connection = value.connectionId ? this.get<Provider>('connection', value.connectionId) : undefined;
       if (value.enabled || value.connectionId || value.videoEnabled) {
-        const connection = value.connectionId ? this.get<Provider>('connection', value.connectionId) : undefined;
         if (!connection || !isCreativeConnection(connection)) throw new DodoError('INVALID_INPUT', 'select an enabled image connection using OpenAI-compatible Images, Gemini or Vertex AI');
         if (value.videoEnabled && !supportsCreativeVideoConnection(connection)) throw new DodoError('NOT_SUPPORTED', connection.protocol === 'vertex'
           ? 'select an OpenAI-compatible video provider for video operations'
           : 'compatibility video requires an OpenAI-compatible video protocol; the official OpenAI Videos API is retired');
-        if (connection.protocol === 'vertex') value.imageModel = value.imageModel.toLowerCase() === 'auto' ? 'auto' : normalizeVertexModel(value.imageModel);
       }
+      if (connection?.protocol === 'vertex') {
+        value.imageModel = value.imageModel.toLowerCase() === 'auto' ? 'auto' : normalizeVertexModel(value.imageModel);
+        assertVertexSelection(connection, value.imageModel, value.imageSize);
+      } else value.imageSize = '1K';
       const normalized = { ...value, enabled: Boolean(value.connectionId), allowImageUpload: true, projectIds: [] };
       const changedFields = Object.keys(normalized).filter(field => digestOf(normalized[field as keyof typeof normalized]) !== digestOf(saved[field as keyof typeof saved]));
       const nextRevision = current.revision + 1;
@@ -212,52 +215,72 @@ export class AISettings {
   async models(id: string, options: { signal?: AbortSignal | undefined; beforeSend?: (() => void) | undefined } = {}) {
     return (await this.modelsPage(id, options)).models;
   }
-  /** Collect bounded provider pages, or use the documented Vertex AI catalog. */
+  /** Collect bounded provider pages. Express has no listing endpoint. */
   async modelsPage(id: string, options: { signal?: AbortSignal | undefined; beforeSend?: (() => void) | undefined } = {}) {
     const release = this.lease(id), controller = new AbortController();
     const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
     const timeout = setTimeout(() => controller.abort(), 15000); timeout.unref();
     try {
       const c = this.connection(id);
-      if (c.protocol === 'vertex') {
+      const vertex = c.protocol === 'vertex';
+      const models: Array<{ id: string; mediaHint?: 'image' | 'unknown' }> = [], seen = new Set<string>(), cursors = new Set<string>();
+      let suffix = vertex ? vertexPublisherModelsPath() : c.protocol === 'ollama' ? 'tags' : 'models';
+      let pages = 0, totalBytes = 0, truncated = false, rejectedIds = 0;
+      const catalog = (reason: string) => ({
+        models: vertexCatalog(c), source: 'catalog' as const, truncated, pages, rejectedIds, nextCursor: null,
+        note: reason + ' Showing documented Vertex AI suggestions. Account access and image generation have not been verified.',
+      });
+      if (vertex) {
         validateEndpoint(c, this.ports);
         if (signal.aborted) throw new DodoError('NOT_SUPPORTED', 'model listing was canceled');
         options.beforeSend?.();
-        return { models: vertexCatalog(c), source: 'catalog' as const, truncated: false, pages: 0, rejectedIds: 0, nextCursor: null, note: 'Vertex AI model suggestions. Check credentials and model availability for your account and location separately.' };
+        if (signal.aborted) throw new DodoError('NOT_SUPPORTED', 'model listing was canceled');
+        if (!c.vertexAuth) return catalog('Vertex AI Express does not offer live model listing.');
       }
       const key = await waitForProvider(this.credential(c), signal);
-      const models: Array<{ id: string }> = [], seen = new Set<string>(), cursors = new Set<string>();
-      let suffix = c.protocol === 'ollama' ? 'tags' : 'models', pages = 0, totalBytes = 0, truncated = false, rejectedIds = 0;
       for (; pages < 10; ) {
         const response = await providerRequest(c, suffix, key, undefined, this.ports, signal, undefined, () => { this.assertCredential(c, key); options.beforeSend?.(); });
         pages++; totalBytes += Buffer.byteLength(response.text);
+        if (vertex && response.status === 401) throw new DodoError('AUTH_REQUIRED', 'Vertex AI rejected the service account access token', { detail: { httpStatus: response.status } });
+        if (vertex && response.status >= 400) {
+          if (models.some(model => model.mediaHint === 'image')) { truncated = true; break; }
+          return catalog(`Vertex AI Model Garden listing unavailable (HTTP ${response.status}).`);
+        }
         if (response.status === 401 || response.status === 403) throw new DodoError('AUTH_REQUIRED', 'model listing authentication failed; edit the connection and confirm its API key', { detail: { httpStatus: response.status } });
         if (response.status >= 400) throw new DodoError('NOT_SUPPORTED', 'model listing is unavailable; enter a supported model ID manually', { detail: { httpStatus: response.status } });
         if (key && response.text.includes(key)) throw new DodoError('FORBIDDEN', 'provider echoed credentials; response discarded');
         if (totalBytes > 8 * 1024 * 1024) { truncated = true; break; }
-        let parsed: { data?: unknown; models?: unknown; nextPageToken?: unknown; next_page_token?: unknown; next_cursor?: unknown; nextCursor?: unknown; has_more?: unknown; last_id?: unknown };
+        let parsed: { data?: unknown; models?: unknown; publisherModels?: unknown; nextPageToken?: unknown; next_page_token?: unknown; next_cursor?: unknown; nextCursor?: unknown; has_more?: unknown; last_id?: unknown };
         try { parsed = JSON.parse(response.text) as typeof parsed; } catch { throw new DodoError('NOT_SUPPORTED', 'model listing returned an unsupported response'); }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new DodoError('NOT_SUPPORTED', 'model listing returned an unsupported response');
         if (key && JSON.stringify(parsed).includes(key)) throw new DodoError('FORBIDDEN', 'provider echoed credentials; response discarded');
-        const entries = parsed.data ?? parsed.models;
+        const entries = vertex ? parsed.publisherModels ?? [] : parsed.data ?? parsed.models;
         if (!Array.isArray(entries)) throw new DodoError('NOT_SUPPORTED', 'model listing returned an unsupported response');
         for (const value of entries) {
           if (!value || typeof value !== 'object') { rejectedIds++; continue; }
           const entry = value as { id?: unknown; name?: unknown; model?: unknown }, raw = entry.id ?? entry.name ?? entry.model;
-          const candidate = typeof raw === 'string' ? (c.protocol === 'gemini' ? raw.replace(/^models\//, '') : raw) : '';
+          const candidate = vertex ? vertexPublisherModelId(entry.name)
+            : typeof raw === 'string' ? (c.protocol === 'gemini' ? raw.replace(/^models\//, '') : raw) : '';
           if (!CreativeModelId.safeParse(candidate).success || candidate.trim() !== candidate) { rejectedIds++; continue; }
+          if (vertex && (!candidate.startsWith('gemini-') || !vertexImageModelAvailable(c, candidate))) continue;
           if (seen.has(candidate)) continue;
           if (models.length >= 2000) { truncated = true; break; }
-          seen.add(candidate); models.push({ id: candidate });
+          seen.add(candidate);
+          models.push(vertex ? { id: candidate, mediaHint: isVertexImageModel(candidate) ? 'image' : 'unknown' } : { id: candidate });
         }
         let cursor: unknown, parameter: string;
-        if (c.protocol === 'gemini') { cursor = parsed.nextPageToken ?? parsed.next_page_token; parameter = 'pageToken'; }
+        if (vertex || c.protocol === 'gemini') { cursor = parsed.nextPageToken ?? parsed.next_page_token; parameter = 'pageToken'; }
         else if (typeof parsed.next_cursor === 'string' || typeof parsed.nextCursor === 'string') { cursor = parsed.next_cursor ?? parsed.nextCursor; parameter = 'cursor'; }
         else { cursor = parsed.has_more === true ? parsed.last_id ?? (entries.at(-1) as { id?: unknown } | undefined)?.id : undefined; parameter = 'after'; }
         const more = parsed.has_more === true || (typeof cursor === 'string' && cursor.length > 0);
         if (truncated || !more) break;
         if (models.length >= 2000 || pages >= 10 || typeof cursor !== 'string' || !cursor.length || cursor.length > 2048 || /[\x00-\x1f\x7f]/.test(cursor) || cursors.has(cursor)) { truncated = true; break; }
-        cursors.add(cursor); suffix = 'models?' + new URLSearchParams({ [parameter]: cursor }).toString();
+        cursors.add(cursor); suffix = vertex ? vertexPublisherModelsPath(cursor) : 'models?' + new URLSearchParams({ [parameter]: cursor }).toString();
+      }
+      if (vertex) {
+        if (!models.some(model => model.mediaHint === 'image')) return catalog(`Model Garden returned no eligible Gemini image models for ${c.vertexLocation}.`);
+        return { models, source: 'vertex' as const, truncated, pages, rejectedIds, nextCursor: null,
+          note: `Vertex AI Model Garden publisher models for ${c.vertexLocation}. ${truncated ? 'The list may be incomplete. ' : ''}Account access, image generation and billing have not been verified.` };
       }
       return { models, truncated, pages, rejectedIds, nextCursor: null, note: truncated ? 'Provider model collection reached its bounded page/size limit; some models may be omitted. Explicit known model IDs remain usable.' : 'Provider model pages loaded; model names do not prove image/video capability or account credits.' };
     } catch (error) {
@@ -268,19 +291,22 @@ export class AISettings {
   async checkMediaConnection(id: string) {
     const startedAt = Date.now(), credential = this.credentialState(id), connection = this.connection(id);
     if (connection.protocol === 'vertex') {
-      await this.checkVertexKey(connection);
-      return { checkedAt: Date.now(), latencyMs: Date.now() - startedAt, credentialPresent: true, modelCount: vertexCatalog(connection).length, source: 'catalog' as const, truncated: false, providerPages: 0, inferenceTested: false as const, billingVerified: false as const, note: `Vertex AI accepted a synthetic token count on ${VERTEX_IMAGE_MODELS[0]}. Model suggestions come from the catalog. Image generation, access to other models and billing were not tested.` };
+      const catalog = vertexCatalog(connection);
+      const model = vertexImageModelAvailable(connection, 'gemini-3.1-flash-image') ? 'gemini-3.1-flash-image' : catalog.find(item => item.mediaHint === 'image')?.id;
+      if (!model) throw new DodoError('NOT_SUPPORTED', 'No documented Gemini image model in this location for the connection check. Choose global for Nano Banana models.');
+      await this.checkVertexKey(connection, model);
+      return { checkedAt: Date.now(), latencyMs: Date.now() - startedAt, credentialPresent: true, modelCount: catalog.length, source: 'catalog' as const, truncated: false, providerPages: 0, inferenceTested: false as const, billingVerified: false as const, note: `Vertex AI accepted a synthetic token count on ${model}. Model suggestions come from the catalog. Image generation, access to other models and billing were not tested.` };
     }
     const result = await this.modelsPage(id);
     return { checkedAt: Date.now(), latencyMs: Date.now() - startedAt, credentialPresent: credential.present, modelCount: result.models.length, truncated: result.truncated, providerPages: result.pages, inferenceTested: false as const, billingVerified: false as const, note: 'Authenticated model metadata only. No image was generated; image/video capability, account credits and inference success are not verified.' };
   }
-  private async checkVertexKey(connection: Provider): Promise<void> {
+  private async checkVertexKey(connection: Provider, model: string): Promise<void> {
     const release = this.lease(connection.id);
     const signal = AbortSignal.timeout(15000);
     try {
       const key = await waitForProvider(this.credential(connection), signal);
       if (!key) throw new DodoError('AUTH_REQUIRED', 'configure Vertex AI credentials');
-      const response = await providerRequest(connection, vertexModelAction(VERTEX_IMAGE_MODELS[0], 'countTokens'), key,
+      const response = await providerRequest(connection, vertexModelAction(model, 'countTokens'), key,
         { contents: [{ role: 'user', parts: [{ text: 'DODO connection check' }] }] },
         this.ports, signal, undefined, () => this.assertCredential(connection, key));
       if (response.text.includes(key)) throw new DodoError('FORBIDDEN', 'provider echoed credentials; response discarded');

@@ -4,7 +4,7 @@ import dns from 'node:dns/promises';
 import sharp from 'sharp';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ProviderInput, type Provider } from '../../src/services/ai/contracts.js';
-import { VERTEX_BASE_URL, VERTEX_IMAGE_MODELS } from '../../src/services/ai/vertex.js';
+import { VERTEX_BASE_URL, VERTEX_EXPRESS_IMAGE_MODELS } from '../../src/services/ai/vertex.js';
 import { CreativeProvider } from '../../src/services/multimodal/creativeProvider.js';
 
 const key = 'synthetic-creative-test-credential';
@@ -122,10 +122,50 @@ describe('bounded creative media provider', () => {
       return http.request(new URL(url.pathname, base), options, callback);
     });
     const provider = new CreativeProvider({ ...connection(VERTEX_BASE_URL), provider: 'vertex', protocol: 'vertex', allowPrivateNetwork: false }, key, []);
-    const input = { ...imageInput, model: VERTEX_IMAGE_MODELS[0], quality: 'auto' as const, background: 'auto' as const };
+    const input = { ...imageInput, model: VERTEX_EXPRESS_IMAGE_MODELS[0], quality: 'auto' as const, background: 'auto' as const };
     expect(await provider.generateImage(input)).toEqual({ bytes: png, mimeType: 'image/png' });
     for (const _reply of replies.slice(1)) await expect(provider.generateImage(input)).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
     expect(request).toHaveBeenCalledTimes(replies.length);
+  });
+
+  it('bounds Vertex stream completion and rejects invalid tiers and locations before charging', async () => {
+    const vertex = { ...connection(VERTEX_BASE_URL), provider: 'vertex', protocol: 'vertex', vertexAuth: 'service-account', vertexProjectId: 'vertex-fixture', vertexLocation: 'global', allowPrivateNetwork: false } as const;
+    const provider = new CreativeProvider(vertex, key, []);
+    const input = { ...imageInput, model: 'gemini-nano-banana-3', quality: 'auto' as const, imageSize: '2K' as const };
+    const large = { ...input, imageSize: '8K' as const, background: 'auto' as const };
+    const before = vi.fn();
+    for (const bad of [
+      { ...input, imageSize: '4K' as const },
+      { ...large, model: 'gemini-3-pro-image' },
+      { ...large, model: 'gemini-3.1-flash-lite-image-preview', imageSize: '2K' as const },
+      { ...large, model: 'gemini-2.5-flash-image-001', imageSize: '4K' as const },
+    ]) await expect(provider.generateImage(bad, undefined, before)).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
+    const regional = new CreativeProvider({ ...vertex, vertexLocation: 'us-central1' }, key, []);
+    await expect(regional.generateImage(large, undefined, before)).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
+    expect(before).not.toHaveBeenCalled();
+
+    const part = { inlineData: { mimeType: 'image/png', data: png.toString('base64') } };
+    const frame = { candidates: [{ content: { parts: [part] } }] };
+    const stop = { candidates: [{ finishReason: 'STOP' }] };
+    const replies = [
+      { candidates: [{ content: { parts: [part] }, finishReason: 'STOP' }] },
+      [frame], [frame, frame, stop], [frame, { error: { code: 503 } }], [frame, { candidates: [{ finishReason: 'SAFETY' }] }],
+      [frame, stop, frame], [frame, { candidates: [{ index: 1, finishReason: 'STOP' }] }],
+    ];
+    const sent: unknown[] = [];
+    const base = await fixture(async (req, res) => {
+      sent.push(JSON.parse((await body(req)).toString()));
+      res.end(JSON.stringify(replies[sent.length - 1]));
+    });
+    vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '8.8.8.8', family: 4 }] as never);
+    vi.spyOn(https, 'request').mockImplementation((...args) => {
+      const [url, options, callback] = args as unknown as [URL, https.RequestOptions, (res: http.IncomingMessage) => void];
+      return http.request(new URL(url.pathname, base), options, callback);
+    });
+    expect((await provider.generateImage(input)).bytes).toEqual(png);
+    expect(sent[0]).toMatchObject({ generationConfig: { responseModalities: ['IMAGE'], imageConfig: { imageSize: '2K', background: 'TRANSPARENT', imageOutputOptions: { mimeType: 'image/png' } } } });
+    for (const _reply of replies.slice(1)) await expect(provider.generateImage(large)).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
+    expect(sent).toHaveLength(replies.length);
   });
 
   it('uploads normalized PNG to image edits with explicit transparent-background instructions', async () => {

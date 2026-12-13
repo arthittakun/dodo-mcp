@@ -1,6 +1,7 @@
 import { DodoError } from '../../errors.js';
 import { hasSupportedRasterHeader } from './images.js';
 import { loadSharpBackend } from './sharpBackend.js';
+import { GENERATED_IMAGE_PIXELS } from '../resources/providers.js';
 
 const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_PIXELS = 40_000_000;
@@ -14,6 +15,25 @@ export interface CreativeImage {
 }
 export interface CreativeCrop { left: number; top: number; width: number; height: number }
 export interface CreativeGrid { rows: number; columns: number; gap?: number; margin?: number }
+
+/** Only for 4K/8K Vertex output. Keep untrusted uploads and edit references on
+ * their original, smaller budgets. Strip metadata without resizing the raster. */
+export async function normalizeLargeVertexImage(bytes: Buffer) {
+  const cap = 64 * 1024 * 1024;
+  if (bytes.length > cap) throw new DodoError('FILE_TOO_LARGE', 'generated image exceeds 64 MiB');
+  const sharp = await loadSharpBackend();
+  try {
+    const image = sharp(bytes, { limitInputPixels: GENERATED_IMAGE_PIXELS, sequentialRead: true, failOn: 'warning' });
+    const meta = await image.metadata();
+    if ((meta.format !== 'jpeg' && meta.format !== 'png') || (meta.pages ?? 1) !== 1) throw new DodoError('UNSUPPORTED_ENCODING', 'expected one Vertex raster');
+    const { data, info } = await image.toColourspace('srgb').jpeg({ quality: 96, chromaSubsampling: '4:4:4' }).toBuffer({ resolveWithObject: true });
+    if (data.length > cap) throw new DodoError('FILE_TOO_LARGE', 'normalized Vertex output exceeds 64 MiB');
+    return { bytes: data, mimeType: 'image/jpeg' as const, width: info.width, height: info.height };
+  } catch (error) {
+    if (error instanceof DodoError) throw error;
+    throw new DodoError('UNSUPPORTED_ENCODING', 'Vertex output exceeds the supported raster limits or could not be decoded');
+  }
+}
 
 /** Split encoded image pixels in row-major order. Earlier cells receive remainder
  * pixels, so every usable pixel belongs to exactly one cell without resizing.
@@ -44,8 +64,8 @@ export function gridCreativeRegions(width: number, height: number, grid: Creativ
   return regions;
 }
 
-async function raster(bytes: Buffer) {
-  if (bytes.length > MAX_BYTES) throw new DodoError('FILE_TOO_LARGE', 'image input exceeds 16 MiB');
+async function raster(bytes: Buffer, maxBytes = MAX_BYTES) {
+  if (bytes.length > maxBytes) throw new DodoError('FILE_TOO_LARGE', `image input exceeds ${maxBytes / 1024 / 1024} MiB`);
   if (!hasSupportedRasterHeader(bytes)) throw new DodoError('UNSUPPORTED_ENCODING', 'use PNG/JPEG/WebP/GIF; animated files use the first frame');
   const sharp = await loadSharpBackend();
   try {
@@ -65,11 +85,13 @@ async function raster(bytes: Buffer) {
  * Coordinates and dimensions refer to the encoded pixels, before any EXIF rotation,
  * matching image_view. No generated detail, scaling or automatic rotation is added.
  */
-export async function normalizeCreativeImage(bytes: Buffer, requireAlpha = false): Promise<CreativeImage> {
-  const source = await raster(bytes);
+export async function normalizeCreativeImage(bytes: Buffer, requireAlpha = false, vertexPng = false): Promise<CreativeImage> {
+  // A transparent 2K provider file can include 16-bit channels and metadata.
+  const source = await raster(bytes, vertexPng ? 32 * 1024 * 1024 : MAX_BYTES);
   if (requireAlpha && !source.hasAlpha) throw new DodoError('UNSUPPORTED_ENCODING', 'background removal returned an image without transparency');
   try {
-    const output = await source.image.toColourspace('srgb').png({ palette: false }).toBuffer({ resolveWithObject: true });
+    // Adaptive lossless filters keep detailed transparent sheets within Gift's 10 MiB input budget.
+    const output = await source.image.toColourspace('srgb').png({ palette: false, ...(vertexPng ? { adaptiveFiltering: true, compressionLevel: 9 } : {}) }).toBuffer({ resolveWithObject: true });
     if (output.data.length > MAX_BYTES) throw new DodoError('FILE_TOO_LARGE', 'normalized image exceeds 16 MiB');
     if (requireAlpha && (await source.sharp(output.data, INPUT_OPTIONS).stats()).isOpaque) throw new DodoError('UNSUPPORTED_ENCODING', 'background removal returned an opaque image; no transparent pixels were produced');
     return { bytes: output.data, mimeType: 'image/png', width: output.info.width, height: output.info.height };

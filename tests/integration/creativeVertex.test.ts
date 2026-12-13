@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
-import { VERTEX_BASE_URL, VERTEX_IMAGE_MODELS } from '../../src/services/ai/vertex.js';
+import { VERTEX_BASE_URL, VERTEX_EXPRESS_IMAGE_MODELS } from '../../src/services/ai/vertex.js';
 import type { CreativeJobData } from '../../src/services/multimodal/creativeService.js';
 import { assertOk } from '../helpers/multimodal.js';
 import { callToolLegacy, launch, obtainToken } from '../helpers/testServer.js';
@@ -38,7 +38,7 @@ it('uses the documented Vertex Express catalog and publishes generated and edite
     });
     const listing = assertOk(await call('creative_models', {}));
     expect(listing).toMatchObject({ protocol: 'vertex', imageModel: 'auto', providerPages: 0, source: 'catalog', videoEnabled: false,
-      models: [...VERTEX_IMAGE_MODELS].sort().map(id => ({ id, mediaHint: 'image' })),
+      models: [...VERTEX_EXPRESS_IMAGE_MODELS].sort().map(id => ({ id, mediaHint: 'image' })),
     });
     expect(lookup).not.toHaveBeenCalled();
     expect(requests).toHaveLength(0);
@@ -57,10 +57,10 @@ it('uses the documented Vertex Express catalog and publishes generated and edite
       throw new Error('Vertex test job did not complete');
     }
     const generated = await finish(started.jobId);
-    expect(generated).toMatchObject({ model: VERTEX_IMAGE_MODELS[0], resource: { mimeType: 'image/png' } });
+    expect(generated).toMatchObject({ model: VERTEX_EXPRESS_IMAGE_MODELS[0], resource: { mimeType: 'image/png' } });
     const source = { resourceId: generated.resource!.resourceId };
-    const edited = assertOk(await call('image_edit', { images: [source], prompt: 'Make it orange', model: `models/${VERTEX_IMAGE_MODELS[1]}`, idempotencyKey: 'vertex-edit-reference' })) as CreativeJobData;
-    expect(await finish(edited.jobId)).toMatchObject({ model: VERTEX_IMAGE_MODELS[1], resource: { mimeType: 'image/png' } });
+    const edited = assertOk(await call('image_edit', { images: [source], prompt: 'Make it orange', model: `models/${VERTEX_EXPRESS_IMAGE_MODELS[1]}`, idempotencyKey: 'vertex-edit-reference' })) as CreativeJobData;
+    expect(await finish(edited.jobId)).toMatchObject({ model: VERTEX_EXPRESS_IMAGE_MODELS[1], resource: { mimeType: 'image/png' } });
 
     for (const [name, input] of [
       ['image_generate', { ...generate, background: 'transparent', idempotencyKey: 'vertex-transparent' }],
@@ -74,7 +74,7 @@ it('uses the documented Vertex Express catalog and publishes generated and edite
     }
     expect(assertOk(await call('image_generate', generate))).toMatchObject({ jobId: started.jobId, replayed: true });
     expect(httpsRequest).toHaveBeenCalledTimes(2);
-    expect(httpsRequest.mock.calls.map(args => String(args[0]))).toEqual(VERTEX_IMAGE_MODELS.map(id => `${VERTEX_BASE_URL}/publishers/google/models/${id}:generateContent`));
+    expect(httpsRequest.mock.calls.map(args => String(args[0]))).toEqual(VERTEX_EXPRESS_IMAGE_MODELS.slice(0, 2).map(id => `${VERTEX_BASE_URL}/publishers/google/models/${id}:generateContent`));
     expect(requests).toHaveLength(2);
     for (const request of requests) {
       expect(request.headers['x-goog-api-key']).toBe(key);

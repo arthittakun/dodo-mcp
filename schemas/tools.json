@@ -20002,6 +20002,15 @@
                       "imageModel": {
                         "type": "string"
                       },
+                      "imageSize": {
+                        "type": "string",
+                        "enum": [
+                          "1K",
+                          "2K",
+                          "4K",
+                          "8K"
+                        ]
+                      },
                       "videoModel": {
                         "type": "string"
                       },
@@ -29543,7 +29552,7 @@
     {
       "name": "image_generate",
       "title": "Generate an image",
-      "description": "Generate an image directly from chat without a project. Use creative_models to inspect the configured provider models, choose one for the task and pass its model ID. Respect the user's requested model. Omitted model or auto uses Creative Media settings, including server fallback when configured Auto. Returns jobId; creative_job collects its PNG preview/resource. Submits one paid request; reuse the same idempotencyKey after a lost response.",
+      "description": "Generate an image directly from chat without a project. Use creative_models to inspect the configured provider models, choose one for the task and pass its model ID. Respect the user's requested model. Omitted model or auto uses Creative Media settings, including server fallback when configured Auto. Returns jobId; creative_job collects its preview and full PNG or JPEG resource. Submits one paid request; reuse the same idempotencyKey after a lost response.",
       "requiredScope": "dodo:exec",
       "annotations": {
         "readOnlyHint": false,
@@ -29588,6 +29597,16 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 16000
+          },
+          "imageSize": {
+            "description": "Vertex AI output resolution. Omit to use the saved tier (default 1K). 8K requires Nano Banana 3 on global with a service account. The size field controls aspect ratio.",
+            "type": "string",
+            "enum": [
+              "1K",
+              "2K",
+              "4K",
+              "8K"
+            ]
           },
           "model": {
             "description": "Model ID chosen by the AI or user for this request; list with creative_models. Omitted or auto uses the configured default.",
@@ -29692,6 +29711,15 @@
                   },
                   "model": {
                     "type": "string"
+                  },
+                  "imageSize": {
+                    "type": "string",
+                    "enum": [
+                      "1K",
+                      "2K",
+                      "4K",
+                      "8K"
+                    ]
                   },
                   "progress": {
                     "type": "number",
@@ -30521,6 +30549,15 @@
                   "model": {
                     "type": "string"
                   },
+                  "imageSize": {
+                    "type": "string",
+                    "enum": [
+                      "1K",
+                      "2K",
+                      "4K",
+                      "8K"
+                    ]
+                  },
                   "progress": {
                     "type": "number",
                     "minimum": 0,
@@ -31000,6 +31037,15 @@
                   "model": {
                     "type": "string"
                   },
+                  "imageSize": {
+                    "type": "string",
+                    "enum": [
+                      "1K",
+                      "2K",
+                      "4K",
+                      "8K"
+                    ]
+                  },
                   "progress": {
                     "type": "number",
                     "minimum": 0,
@@ -31421,6 +31467,15 @@
                   },
                   "model": {
                     "type": "string"
+                  },
+                  "imageSize": {
+                    "type": "string",
+                    "enum": [
+                      "1K",
+                      "2K",
+                      "4K",
+                      "8K"
+                    ]
                   },
                   "progress": {
                     "type": "number",
@@ -31870,6 +31925,15 @@
                   "model": {
                     "type": "string"
                   },
+                  "imageSize": {
+                    "type": "string",
+                    "enum": [
+                      "1K",
+                      "2K",
+                      "4K",
+                      "8K"
+                    ]
+                  },
                   "progress": {
                     "type": "number",
                     "minimum": 0,
@@ -32175,7 +32239,7 @@
     {
       "name": "creative_job",
       "title": "Collect generated image or video output",
-      "description": "Read one owned creative job. For a remote video, retrieves status/content only; NEVER starts another render. Completed images return a real bounded MCP preview and full PNG resource, videos return an MP4 resource. Reports interrupted/uncertain work truthfully after failures/restarts. Rechecks project/client authority and connection configuration before any provider request.",
+      "description": "Read one owned creative job. For a remote video, retrieves status/content only; NEVER starts another render. Completed images return a real bounded MCP preview and full PNG or JPEG resource, videos return an MP4 resource. Reports interrupted/uncertain work truthfully after failures/restarts. Rechecks project/client authority and connection configuration before any provider request.",
       "requiredScope": "dodo:exec",
       "annotations": {
         "readOnlyHint": true,
@@ -32279,6 +32343,15 @@
                   },
                   "model": {
                     "type": "string"
+                  },
+                  "imageSize": {
+                    "type": "string",
+                    "enum": [
+                      "1K",
+                      "2K",
+                      "4K",
+                      "8K"
+                    ]
                   },
                   "progress": {
                     "type": "number",
@@ -32585,7 +32658,7 @@
     {
       "name": "media_save",
       "title": "Save generated media into the project",
-      "description": "Save an owned generated PNG/MP4 resource, or an animation_* result (GIF, WebP, APNG, WebM, sprite-sheet JSON), to a guarded workspace-relative path with the matching extension. Requires write AND exec scopes, expectedSha256, and an explicit expectedHash before replacing an existing file. Uses the existing hash-verified journal/backup/rollback path. Owner-configured plan byte budgets apply; no arbitrary download or API call. Retry the same idempotencyKey after a lost response.",
+      "description": "Save an owned generated PNG/JPEG/MP4 resource, or an animation_* result (GIF, WebP, APNG, WebM, sprite-sheet JSON), to a guarded workspace-relative path with the matching extension. Requires write AND exec scopes, expectedSha256, and an explicit expectedHash before replacing an existing file. Uses the existing hash-verified journal/backup/rollback path. Owner-configured plan byte budgets apply; no arbitrary download or API call. Retry the same idempotencyKey after a lost response.",
       "requiredScope": "dodo:write",
       "annotations": {
         "readOnlyHint": false,
@@ -46311,7 +46384,7 @@
     {
       "name": "creative_models",
       "title": "List image and video models for AI selection",
-      "description": "Read model IDs from the configured media provider or the Vertex AI catalog without starting a render. In Auto mode, inspect this list, choose a model suited to the user's task, and pass its model ID to the appropriate image or video tool. Media hints come from names. Supports query and pagination. No project needed. An explicit known model can be used even if listing is unavailable.",
+      "description": "Read model IDs from the configured provider or the fallback Vertex AI catalog without starting a render. In Auto mode, inspect this list, choose a model suited to the user's task, and pass its model ID to the appropriate image or video tool. Media hints come from names. Supports query and pagination. No project needed. An explicit known model can be used even if listing is unavailable.",
       "requiredScope": "dodo:read",
       "annotations": {
         "readOnlyHint": true,
@@ -46403,6 +46476,15 @@
                   "imageModel": {
                     "type": "string"
                   },
+                  "imageSize": {
+                    "type": "string",
+                    "enum": [
+                      "1K",
+                      "2K",
+                      "4K",
+                      "8K"
+                    ]
+                  },
                   "videoModel": {
                     "type": "string"
                   },
@@ -46463,7 +46545,10 @@
                   },
                   "source": {
                     "type": "string",
-                    "const": "catalog"
+                    "enum": [
+                      "catalog",
+                      "vertex"
+                    ]
                   },
                   "note": {
                     "type": "string"
@@ -46687,6 +46772,15 @@
                         },
                         "model": {
                           "type": "string"
+                        },
+                        "imageSize": {
+                          "type": "string",
+                          "enum": [
+                            "1K",
+                            "2K",
+                            "4K",
+                            "8K"
+                          ]
                         },
                         "progress": {
                           "type": "number",
@@ -47125,6 +47219,15 @@
                   },
                   "model": {
                     "type": "string"
+                  },
+                  "imageSize": {
+                    "type": "string",
+                    "enum": [
+                      "1K",
+                      "2K",
+                      "4K",
+                      "8K"
+                    ]
                   },
                   "progress": {
                     "type": "number",
@@ -56888,7 +56991,7 @@
     {
       "name": "image_edit",
       "title": "Draw from reference images",
-      "description": "Draw a new image conditioned on 1-4 owned reference images (resourceId, assetId or workspace path), optionally repainting only part of the first one: mask is a PNG the same size as the first image whose TRANSPARENT pixels may be repainted and opaque pixels are kept. Use it to keep a character consistent across new poses, outfits or scenes. For animation frames, call animation_frames_plan first and pass its guide and the character as images, its mask, prompt and size, with background transparent. Gemini Interactions and Vertex AI support reference edits without masks. Vertex AI requires quality=auto and standard opaque output. Submits one paid request and returns jobId for creative_job. Reuse the same idempotencyKey after a lost response.",
+      "description": "Draw a new image conditioned on 1-4 owned reference images (resourceId, assetId or workspace path), optionally repainting only part of the first one: mask is a PNG the same size as the first image whose TRANSPARENT pixels may be repainted and opaque pixels are kept. Use it to keep a character consistent across new poses, outfits or scenes. For animation frames, call animation_frames_plan first and pass its guide and the character as images, its mask, prompt and size, with background transparent. Gemini Interactions and Vertex AI support reference edits without masks. Vertex AI requires quality=auto. Transparent Vertex PNG requires Nano Banana 3 at 1K or 2K. Submits one paid request and returns jobId for creative_job. Reuse the same idempotencyKey after a lost response.",
       "requiredScope": "dodo:exec",
       "annotations": {
         "readOnlyHint": false,
@@ -56982,6 +57085,16 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 16000
+          },
+          "imageSize": {
+            "description": "Vertex AI output resolution. Omit to use the saved tier (default 1K). 8K requires Nano Banana 3 on global with a service account. The size field controls aspect ratio.",
+            "type": "string",
+            "enum": [
+              "1K",
+              "2K",
+              "4K",
+              "8K"
+            ]
           },
           "model": {
             "description": "Image editing model chosen for this request; use creative_models for available IDs.",
@@ -57087,6 +57200,15 @@
                   },
                   "model": {
                     "type": "string"
+                  },
+                  "imageSize": {
+                    "type": "string",
+                    "enum": [
+                      "1K",
+                      "2K",
+                      "4K",
+                      "8K"
+                    ]
                   },
                   "progress": {
                     "type": "number",

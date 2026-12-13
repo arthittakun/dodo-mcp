@@ -47,10 +47,10 @@ function safeJson<T>(value: string, fallback: T): T {
 }
 
 /** MIME types a local generator may publish. Only animation output (anim_*) adds GIF/WebP/WebM and sprite-sheet JSON. */
-export type GeneratedMime = 'image/png' | 'video/mp4' | 'image/gif' | 'image/webp' | 'video/webm' | 'application/json';
+export type GeneratedMime = 'image/png' | 'image/jpeg' | 'video/mp4' | 'image/gif' | 'image/webp' | 'video/webm' | 'application/json';
 /** Generated resources media_save may write, with the file extensions each accepts. */
 export const SAVEABLE_GENERATED: Readonly<Record<string, readonly string[]>> = {
-  'image/png': ['.png', '.apng'], 'video/mp4': ['.mp4'], 'image/gif': ['.gif'], 'image/webp': ['.webp'], 'video/webm': ['.webm'], 'application/json': ['.json'],
+  'image/png': ['.png', '.apng'], 'image/jpeg': ['.jpg', '.jpeg'], 'video/mp4': ['.mp4'], 'image/gif': ['.gif'], 'image/webp': ['.webp'], 'video/webm': ['.webm'], 'application/json': ['.json'],
 };
 
 export class ResourceService {
@@ -150,7 +150,7 @@ export class ResourceService {
     this.check(); liveAccess(ctx, 'dodo:exec');
     if (bytes.length > 64 * 1024 * 1024) throw new DodoError('RESOURCE_LIMIT', 'generated media exceeds 64 MiB');
     if (mimeType === 'application/json' && bytes.length > GENERATED_JSON_MAX_BYTES) throw new DodoError('RESOURCE_LIMIT', 'generated animation JSON metadata exceeds 1 MiB');
-    const typeAllowed = label.startsWith('anim_') || mimeType === 'image/png' || mimeType === 'video/mp4';
+    const typeAllowed = label.startsWith('anim_') || (label.startsWith('creative_') && mimeType === 'image/jpeg') || mimeType === 'image/png' || mimeType === 'video/mp4';
     // Binary formats have recognizable prefixes; JSON requires strict UTF-8 and
     // the entire bounded document, including trailing bytes, to be validated.
     const sniffed = sniffType(mimeType === 'application/json' ? bytes : bytes.subarray(0, 64 * 1024));
@@ -222,7 +222,7 @@ export class ResourceService {
     const verified = await this.cas.verify(row.object_hash, row.bytes);
     const family = resourceFamily(row.mime_type);
     if (family === 'image' && row.mime_type !== 'image/svg+xml') {
-      const preview = await imagePreview(verified.path, maxEdge);
+      const preview = await imagePreview(verified.path, maxEdge, row.source_kind === 'generated');
       return { data: { resource: info, previewKind: 'image', previewMimeType: preview.mimeType, previewBytes: preview.bytes.length, width: preview.width, height: preview.height, note: 'Bounded local thumbnail; original resource remains immutable.' }, block: { type: 'image', data: preview.bytes.toString('base64'), mimeType: preview.mimeType } };
     }
     if (family === 'audio' && row.bytes <= MCP_BLOCK_MAX_BYTES) {
@@ -258,7 +258,7 @@ export class ResourceService {
     const row = await this.lookup(ctx, resourceId, expectedHash, 'dodo:exec');
     if (resourceFamily(row.mime_type) !== 'image' || row.mime_type === 'image/svg+xml') throw new DodoError('NOT_SUPPORTED', 'thumbnail transform supports raster PNG/JPEG/GIF/WebP only');
     const verified = await this.cas.verify(row.object_hash, row.bytes);
-    const preview = await imagePreview(verified.path, maxEdge);
+    const preview = await imagePreview(verified.path, maxEdge, row.source_kind === 'generated');
     const object = await this.cas.ingestBuffer(preview.bytes);
     return this.createReference(ctx, object, preview.mimeType, 'transform', resourceId, { provider: this.providers.providerFor(preview.mimeType).name, width: preview.width, height: preview.height, format: 'jpeg' });
   }

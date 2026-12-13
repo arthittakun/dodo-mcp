@@ -13,7 +13,7 @@ interface FixtureOptions {
   projects?: Array<{ projectId: string; displayName: string; available: boolean }>;
   credentialStorageOptions?: Array<{ id: string; available: boolean }>;
   existingEnvVars?: string[];
-  models?: (connectionId: string) => Promise<{ data?: Array<{ id: string; mediaHint?: 'image' | 'unknown' }>; source?: 'catalog'; status?: number; error?: string }>;
+  models?: (connectionId: string) => Promise<{ data?: Array<{ id: string; mediaHint?: 'image' | 'unknown' }>; source?: 'catalog' | 'vertex'; status?: number; error?: string }>;
   failMediaSave?: boolean;
   jobs?: Array<{ jobId: string; kind: string; model: string; status: string; progress: number; createdAt: number; note: string; error?: string; diagnostics?: Record<string, unknown> }>;
 }
@@ -223,6 +223,7 @@ describe.skipIf(!fs.existsSync(executablePath))('creative media owner UI', () =>
       await panel.locator('summary').click();
       await panel.locator('select[name=mediaProviderPreset]').selectOption('gemini');
       expect(await panel.locator('select[name=mediaProtocol]').inputValue()).toBe('gemini');
+      expect(await panel.locator('select[name=mediaProviderImageSize]').isVisible()).toBe(false);
       expect(await panel.locator('input[name=mediaBaseUrl]').inputValue()).toBe('https://generativelanguage.googleapis.com/v1beta');
       expect(await panel.locator('input[name=mediaProviderModel]').inputValue()).toBe('auto');
       await panel.locator('input[name=mediaApiKey]').fill(key);
@@ -232,9 +233,11 @@ describe.skipIf(!fs.existsSync(executablePath))('creative media owner UI', () =>
       expect(state.media.imageModel).toBe('auto');
       await expect.poll(() => panel.locator('select[name=mediaConnection]').inputValue()).toBe('ai_fixture0001');
       expect(await panel.locator('input[name=mediaVideoEnabled]').isDisabled()).toBe(true);
+      expect(await panel.locator('select[name=mediaImageSize]').isVisible()).toBe(false);
       await panel.getByRole('button', { name: 'บันทึก Creative Media', exact: true }).click();
-      await expect.poll(() => state.media.enabled).toBe(true);
-      expect(state.media).toMatchObject({ projectIds: [], allowImageUpload: true, videoEnabled: false });
+      await expect.poll(() => state.media.revision).toBe(2);
+      expect(state.media).toMatchObject({ enabled: true, projectIds: [], allowImageUpload: true, videoEnabled: false });
+      for (const save of requests.filter(request => request.path === '/api/ai/media')) expect(save.body).not.toHaveProperty('imageSize');
       expect(await panel.locator('input[name=mediaApiKey]').inputValue()).toBe('');
       expect(await page.evaluate('JSON.stringify({local:{...localStorage},session:{...sessionStorage}})')).not.toContain(key);
       expect(JSON.stringify(state)).not.toContain(key);
@@ -278,16 +281,23 @@ describe.skipIf(!fs.existsSync(executablePath))('creative media owner UI', () =>
       expect(await panel.locator('input[name=mediaPrivateNetwork]').isDisabled()).toBe(true);
       expect(await panel.locator('input[name=mediaPrivateNetwork]').isChecked()).toBe(false);
       expect(await panel.locator('input[name=mediaProviderModel]').inputValue()).toBe('auto');
+      const providerSize = panel.locator('select[name=mediaProviderImageSize]');
+      expect(await providerSize.inputValue()).toBe('1K');
+      expect(await providerSize.locator('option[value="8K"]').getAttribute('disabled')).toBe('');
+      await providerSize.selectOption('4K');
       await panel.locator('input[name=mediaApiKey]').fill(key);
       await panel.getByRole('button', { name: 'บันทึก Provider สำหรับภาพ', exact: true }).click();
 
       await expect.poll(() => panel.locator('select[name=mediaConnection]').inputValue()).toBe('ai_fixture0001');
       expect(state.connections[0]).toMatchObject({ provider: 'vertex', protocol: 'vertex', baseUrl, allowPrivateNetwork: false });
-      expect(state.media).toMatchObject({ imageModel: 'auto', videoEnabled: false });
+      expect(state.media).toMatchObject({ imageModel: 'auto', imageSize: '4K', videoEnabled: false });
+      expect(await panel.locator('select[name=mediaImageSize]').inputValue()).toBe('4K');
+      expect(await panel.locator('select[name=mediaImageSize] option[value="8K"]').getAttribute('disabled')).toBe('');
       expect(await panel.locator('input[name=mediaVideoEnabled]').isDisabled()).toBe(true);
       await expect.poll(() => panel.locator(`select[name=mediaModelPicker] option[value="${imageModel}"]`).count()).toBe(1);
       expect(await panel.locator(`select[name=mediaModelPicker] option[value="${textModel}"]`).count()).toBe(0);
       expect(await panel.textContent()).toContain('รายการแนะนำ Vertex AI');
+      expect(await panel.textContent()).toContain('รายการสำรอง');
       expect(requests.some(request => request.path === '/api/ai/media/check')).toBe(false);
 
       const vertexCard = page.locator('#wb-body > section').filter({ has: page.getByRole('heading', { name: 'Google Cloud Vertex AI', exact: true }) });
@@ -299,6 +309,93 @@ describe.skipIf(!fs.existsSync(executablePath))('creative media owner UI', () =>
       await expect.poll(() => panel.textContent()).toContain('ยืนยันคีย์ผ่าน Vertex AI countTokens');
       expect(requests.filter(request => request.path === '/api/ai/media/check')).toHaveLength(1);
       expect(JSON.stringify(state)).not.toContain(key);
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  });
+
+  it('filters live Vertex image models by mediaHint, labels fallback and keeps 8K on a global service account', async () => {
+    const vertex: Connection = { id: 'ai_fixture0001', name: 'Global images', provider: 'vertex', protocol: 'vertex', baseUrl: 'https://aiplatform.googleapis.com/v1', enabled: true, credentialPresent: true, credentialStorage: 'session', allowPrivateNetwork: false, vertexAuth: 'service-account', vertexProjectId: 'fixture-vertex', vertexLocation: 'global' };
+    const other: Connection = { id: 'ai_fixture0002', name: 'Other images', provider: 'custom', protocol: 'responses', baseUrl: 'https://images.example/v1', enabled: true, credentialPresent: true, credentialStorage: 'session', allowPrivateNetwork: false };
+    const nano = 'gemini-nano-banana-3', future = 'gemini-future-image', fixed = 'gemini-2.5-flash-image', text = 'gemini-3.5-flash';
+    let fallback = false;
+    const { browser, page, panel, state, requests, errors } = await fixture({
+      connections: [vertex, other], media: { connectionId: vertex.id, videoModel: 'existing-video' },
+      models: async id => {
+        if (id !== vertex.id) return { data: [{ id: 'custom-model' }] };
+        if (fallback) return { source: 'catalog', data: [{ id: nano, mediaHint: 'image' }] };
+        return { source: 'vertex', data: [{ id: nano, mediaHint: 'image' }, { id: future, mediaHint: 'image' }, { id: fixed, mediaHint: 'image' }, { id: text, mediaHint: 'unknown' }] };
+      },
+    });
+    const picker = panel.locator('select[name=mediaModelPicker]'), size = panel.locator('select[name=mediaImageSize]');
+    const saveMedia = panel.getByRole('button', { name: 'บันทึก Creative Media', exact: true });
+    const reload = panel.getByRole('button', { name: 'โหลดโมเดลสำหรับภาพ', exact: true });
+    try {
+      await expect.poll(() => panel.textContent()).toContain('3 โมเดลภาพ จาก Vertex AI Model Garden');
+      expect(await picker.locator('option').allTextContents()).toEqual([expect.stringContaining('Auto'), nano, future, fixed]);
+      expect(await size.locator('option').allTextContents()).toEqual(['1K', '2K', '4K', '8K']);
+      expect(await size.inputValue()).toBe('1K');
+      const sizeHint = panel.locator('#mediaImageSizeHint');
+      expect(await sizeHint.textContent()).toContain('Nano Banana 3 รองรับ PNG พื้นหลังโปร่งใสที่ 1K และ 2K');
+      const providerCard = page.locator('#wb-body > section > section').filter({ has: page.getByRole('heading', { name: vertex.name, exact: true }) });
+      await providerCard.getByRole('button', { name: 'โหลดรายชื่อโมเดล', exact: true }).click();
+      await expect.poll(() => providerCard.textContent()).toContain('4 โมเดล จาก Vertex AI Model Garden');
+      expect(await providerCard.textContent()).toContain(text);
+      expect(await providerCard.textContent()).not.toContain('credential ใช้ได้');
+
+      await picker.selectOption(future);
+      expect(await size.locator('option[value="8K"]').getAttribute('disabled')).toBe('');
+      await size.selectOption('2K');
+      await picker.selectOption(fixed);
+      expect(await size.locator('option[value="2K"]').getAttribute('disabled')).toBe('');
+      await saveMedia.click();
+      await expect.poll(() => page.locator('#wb-notice').textContent()).toContain('เฉพาะ 1K');
+      expect(state.media.revision).toBe(0);
+      for (const variant of ['models/GEMINI-2.5-FLASH-IMAGE-preview', 'gemini-2.5-flash-image-001', 'gemini-3.1-flash-lite-image-preview', 'publishers/google/models/Gemini-3.1-Flash-Lite-Image-001']) {
+        await panel.locator('input[name=mediaImageModel]').fill(variant);
+        expect(await size.locator('option:not([disabled])').allTextContents()).toEqual(['1K']);
+        expect(await size.getAttribute('aria-invalid')).toBe('true');
+      }
+      await picker.selectOption(nano);
+      expect(await size.inputValue()).toBe('2K');
+      expect(await sizeHint.textContent()).toContain('แก้จากภาพอ้างอิงโดยไม่ใช้ mask');
+      for (const resolution of ['4K', '8K']) {
+        await size.selectOption(resolution);
+        expect(await sizeHint.textContent()).toContain('JPEG พื้นหลังทึบ');
+        expect(await sizeHint.textContent()).not.toContain('โปร่งใส');
+      }
+      fallback = true;
+      await reload.click();
+      await expect.poll(() => panel.textContent()).toContain('รายการสำรอง');
+      expect(await picker.inputValue()).toBe(nano);
+      expect(await picker.locator(`option[value="${future}"]`).count()).toBe(0);
+      fallback = false;
+      await reload.click();
+      await expect.poll(() => panel.textContent()).toContain('3 โมเดลภาพ จาก Vertex AI Model Garden');
+      expect(await panel.textContent()).not.toContain('รายการสำรอง');
+      await picker.selectOption('auto');
+      await saveMedia.click();
+      await expect.poll(() => state.media.revision).toBe(1);
+      expect(state.media).toMatchObject({ imageSize: '8K', imageModel: 'auto', videoModel: 'existing-video' });
+      await panel.getByRole('button', { name: 'แก้ไข connection ที่เลือก' }).click();
+      const providerSize = panel.locator('select[name=mediaProviderImageSize]');
+      expect(await providerSize.inputValue()).toBe('8K');
+      expect(await panel.textContent()).toContain('ขอ PNG พื้นหลังโปร่งใสได้ที่ 1K และ 2K ส่วน 4K และ 8K เป็น JPEG พื้นหลังทึบ');
+      const location = panel.locator('input[name=mediaVertexLocation]');
+      const saveProvider = panel.getByRole('button', { name: 'บันทึก Provider สำหรับภาพ', exact: true });
+      await location.fill('europe-west4');
+      await saveProvider.click();
+      await expect.poll(() => page.locator('#wb-notice').textContent()).toContain('เฉพาะ 1K');
+      expect(requests.filter(request => request.path === '/api/ai/connection')).toHaveLength(0);
+      await location.fill('global');
+      await saveProvider.click();
+      await expect.poll(() => state.media.revision).toBe(2);
+      expect(state.media).toMatchObject({ imageSize: '8K', imageModel: 'auto', videoModel: 'existing-video' });
+      expect(requests.find(request => request.path === '/api/ai/connection')?.body).not.toHaveProperty('serviceAccountJson');
+      await panel.locator('select[name=mediaConnection]').selectOption(other.id);
+      expect(await size.isVisible()).toBe(false);
+      await saveMedia.click();
+      await expect.poll(() => state.media.connectionId).toBe(other.id);
+      expect(requests.filter(request => request.path === '/api/ai/media').at(-1)?.body).not.toHaveProperty('imageSize');
       expect(errors).toEqual([]);
     } finally { await browser.close(); }
   });

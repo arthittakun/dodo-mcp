@@ -16,7 +16,7 @@
   const vertexPreset = {id:'vertex',name:'Google Cloud Vertex AI',provider:'vertex',protocol:'vertex',baseUrl:'https://aiplatform.googleapis.com/v1',imageModel:'auto'};
   const modelCatalog = new Map();
   const mediaModelCatalog = new Map(), mediaModelRequests = new Map(), mediaModelRevisions = new Map();
-  const mediaModelCacheKey = c => JSON.stringify([c.id,c.baseUrl,c.protocol,c.credentialStorage,c.credentialEnvVar,c.credentialPresent,mediaModelRevisions.get(c.id)||0]);
+  const mediaModelCacheKey = c => JSON.stringify([c.id,c.baseUrl,c.protocol,c.vertexAuth,c.vertexProjectId,c.vertexLocation,c.credentialStorage,c.credentialEnvVar,c.credentialPresent,mediaModelRevisions.get(c.id)||0]);
   function invalidateMediaModels(id) {
     modelCatalog.delete(id);mediaModelRevisions.set(id,(mediaModelRevisions.get(id)||0)+1);
     for(const [cacheKey,entry] of mediaModelCatalog)if(entry.connectionId===id)mediaModelCatalog.delete(cacheKey);
@@ -74,6 +74,7 @@
     const fileStatus=el('p',undefined,'muted');fileStatus.setAttribute('role','status');form.append(fileStatus);
     let savedAccount;
     const usesAccount=()=>protocol.value==='vertex'&&auth.value==='service-account';
+    const vertexOptions=()=>({protocol:protocol.value,vertexAuth:auth.value,vertexLocation:region.value.trim().toLowerCase()||'global'});
     const canReuseAccount=()=>savedAccount?.credentialPresent&&savedAccount.credentialStorage===storage.value;
     const describeFile=()=>{
       if(!file.files.length)fileStatus.textContent=canReuseAccount()?'เว้นไฟล์ว่างเพื่อใช้บัญชีเดิม หรือเลือกไฟล์ใหม่เพื่อเปลี่ยนบัญชี':'เลือกไฟล์เพื่ออ่าน Project ID จากนั้นกดบันทึกเพื่อส่งให้ DODO';
@@ -100,7 +101,7 @@
     const envHelp=el('p',undefined,'muted');form.append(envHelp);
     const key=field(form,'API key ใหม่ (เว้นว่างเพื่อใช้คีย์เดิมเมื่อแก้ไข)',media?'mediaApiKey':'apiKey','','password');
     const privateNetwork=check(form,'อนุญาต connection นี้เข้าปลายทาง loopback / LAN',media?'mediaPrivateNetwork':'private');
-    const vertexHelp=el('p',media?'Vertex AI ใช้ Gemini เพื่อสร้างภาพและแก้ภาพจากภาพอ้างอิง รองรับ quality แบบ Auto และภาพทึบ งานลบพื้นหลัง แก้ภาพด้วย mask และสร้างวิดีโอให้เลือก provider ที่รองรับ':'เลือกโมเดล Gemini ที่รองรับงานของ Agent จากรายการแนะนำหรือระบุ Model ID เอง','muted');form.append(vertexHelp);
+    const vertexHelp=el('p',media?'Vertex AI รองรับ quality แบบ Auto สำหรับสร้างภาพและแก้ภาพจากภาพอ้างอิง เมื่อใช้ Nano Banana 3 ผ่าน Service Account ที่ตั้ง Location เป็น global ขอ PNG พื้นหลังโปร่งใสได้ที่ 1K และ 2K ส่วน 4K และ 8K เป็น JPEG พื้นหลังทึบ หากต้องการลบพื้นหลัง แก้ภาพด้วย mask หรือสร้างวิดีโอ ให้เลือก provider ที่รองรับ':'เลือกโมเดล Gemini ที่รองรับงานของ Agent จากรายการหรือระบุ Model ID เอง','muted');form.append(vertexHelp);
     const refresh=()=>{
       const vertex=protocol.value==='vertex',account=usesAccount();
       auth.parentElement.hidden=vertexHelp.hidden=!vertex;
@@ -129,7 +130,7 @@
       connection.allowPrivateNetwork=privateNetwork.checked;
       if(usesAccount()){
         connection.vertexAuth='service-account';
-        connection.vertexLocation=region.value.trim().toLowerCase()||'global';
+        connection.vertexLocation=vertexOptions().vertexLocation;
         if(!/^(?:global|us|eu|[a-z]+(?:-[a-z]+)+[0-9]+)$/.test(connection.vertexLocation))throw new Error('ระบุ Location เช่น global, us-central1 หรือ europe-west4');
         const selected=file.files[0];
         if(!selected){
@@ -149,11 +150,19 @@
       key.value='';
       return api('ai/connection',{connection,...(apiKey?{apiKey}:{})});
     }
-    return {reset,save};
+    return {reset,save,vertexOptions};
   }
   function check(form,label,name,checked=false) { const l=el('label',undefined,'wb-check'),i=el('input');i.type='checkbox';i.name=name;i.checked=checked;l.append(i,document.createTextNode(label));form.append(l);return i; }
   function vertexCheckMessage(checked){
     return `ยืนยันคีย์ผ่าน Vertex AI countTokens · ${checked.latencyMs} ms · ${new Date(checked.checkedAt).toLocaleString('th-TH')} — ยังไม่ได้ทดสอบการสร้างภาพหรือเครดิต`;
+  }
+  function vertexModelsMessage(connection,listing,count,imagesOnly=false){
+    const total=`${count} ${imagesOnly?'โมเดลภาพ':'โมเดล'}${listing.truncated?' (รายการยังไม่ครบ)':''}`;
+    if(listing.source==='catalog'){
+      const reason=connection.vertexAuth==='service-account'?'ไม่มีรายชื่อโมเดลภาพที่ใช้ได้จาก Model Garden':'Express ไม่มี API สำหรับดึงรายชื่อโมเดล';
+      return `${reason} ใช้รายการแนะนำ Vertex AI จาก DODO เป็นรายการสำรอง (${total}) ยังไม่ได้ยืนยันคีย์หรือสิทธิ์ใช้โมเดล`;
+    }
+    return `พบ ${total} จาก Vertex AI Model Garden ยังไม่ได้ทดสอบสิทธิ์เรียกใช้แต่ละโมเดล`;
   }
   const section = (title, text) => { const s=el('section',undefined,'wb-section');s.append(el('h2',title));if(text)s.append(el('p',text,'muted'));return s; };
   function output(parent,value) { const pre=el('pre',typeof value==='string'?value:JSON.stringify(value,null,2),'wb-output');parent.append(pre);return pre; }
@@ -595,6 +604,45 @@
   const dataRecoveryPanel=window.DodoDataRecovery({el,section,button,check,field,choice,confirmDanger});
   const deploymentPanel=window.DodoDeployment({el,section,button,check,field,choice,notice,confirmDanger});
 
+  function vertexImageSize(form,name,model,getConnection,initialSize){
+    const size=choice(form,'ความละเอียดภาพเริ่มต้น (Vertex AI)',name,['1K','2K','4K','8K'].map(value=>[value,value]),initialSize);
+    const hint=el('p',undefined,'wb-status');hint.id=name+'Hint';hint.setAttribute('role','status');size.setAttribute('aria-describedby',hint.id);form.append(hint);
+    const refresh=()=>{
+      const c=getConnection();
+      size.disabled=size.parentElement.hidden=hint.hidden=c?.protocol!=='vertex';
+      if(size.disabled)return;
+      const location=c.vertexLocation||'global';
+      const globalAccount=c.vertexAuth==='service-account'&&location==='global';
+      const id=model.value.trim().toLowerCase().replace(/^(?:publishers\/google\/)?models\//,'')||'auto';
+      const nano3=id==='gemini-nano-banana-3';
+      const regionalAuto=id==='auto'&&c.vertexAuth==='service-account'&&!['global','us','eu'].includes(location);
+      const fixedSize=regionalAuto||['gemini-2.5-flash-image','gemini-3.1-flash-lite-image'].some(base=>id===base||id.startsWith(base+'-'));
+      const canUseNano3=globalAccount&&(nano3||id==='auto');
+      for(const option of size.options)option.disabled=fixedSize?option.value!=='1K':option.value==='8K'&&!canUseNano3;
+      const requirement='8K ใช้ได้กับ Nano Banana 3 หรือ Auto เมื่อใช้ Service Account ที่ตั้ง Location เป็น global';
+      let error;
+      if(!globalAccount&&(nano3||id==='gemini-nano-banana-2.1'))error='โมเดลนี้ต้องใช้ Service Account ที่ตั้ง Location เป็น global';
+      else if(size.selectedOptions[0]?.disabled)error=fixedSize?'รองรับเฉพาะ 1K กรุณาเปลี่ยนความละเอียด':requirement;
+      let message=fixedSize?'รองรับเฉพาะ 1K':canUseNano3?'ที่ 8K โหมด Auto จะเลือก Nano Banana 3':requirement;
+      if(size.value==='4K'||size.value==='8K')message+=' · ภาพขนาดนี้จะขอเป็น JPEG พื้นหลังทึบและอาจมีค่าใช้จ่ายสูงขึ้น';
+      else if(canUseNano3)message='Nano Banana 3 รองรับ PNG พื้นหลังโปร่งใสที่ 1K และ 2K ทั้งการสร้างภาพและแก้จากภาพอ้างอิงโดยไม่ใช้ mask';
+      if(hint.textContent!==(error||message))hint.textContent=error||message;
+      size.setAttribute('aria-invalid',String(!!error));
+      hint.dataset.kind=error?'error':'';
+      return error;
+    };
+    // A model or region change must not silently lower a saved resolution.
+    const patch=()=>{
+      const error=refresh();
+      if(error)throw new Error(error);
+      return size.disabled?{}:{imageSize:size.value};
+    };
+    form.addEventListener('change',refresh);
+    model.addEventListener('input',refresh);
+    refresh();
+    return {size,refresh,patch};
+  }
+
   function creativeMedia(body) {
     const defaults=state.mediaDefaults||{name:'OpenAI Media',baseUrl:'https://api.openai.com/v1',imageModel:'auto',videoModel:''};
     const current=state.media||{enabled:false,connectionId:null,imageModel:defaults.imageModel,videoEnabled:false,videoModel:defaults.videoModel,allowImageUpload:false,projectIds:[],revision:0};
@@ -619,15 +667,17 @@
     const baseUrl=field(keyForm,'API Base URL','mediaBaseUrl',defaults.baseUrl||'https://api.openai.com/v1');baseUrl.placeholder='https://api.example.com/v1';
     const providerModel=field(keyForm,'Model ID เริ่มต้น (เว้นว่างหรือใช้ auto เพื่อให้ AI เลือกตามงาน)','mediaProviderModel',defaults.imageModel||'auto');providerModel.autocomplete='off';providerModel.spellcheck=false;providerModel.placeholder='auto';
     const credentials=credentialFields(keyForm,protocol,baseUrl,true);
+    const providerSize=vertexImageSize(keyForm,'mediaProviderImageSize',providerModel,credentials.vertexOptions,defaults.imageSize||'1K');
     const providerEnabled=check(keyForm,'เปิดใช้งาน connection นี้','mediaProviderEnabled',true);
     const connectionState=el('p','กรอก Base URL ของ API โดยไม่ต่อชื่อ operation การเปลี่ยน URL, รูปแบบ API, วิธีเก็บคีย์ หรือชื่อตัวแปร Env ต้องกรอกคีย์ใหม่','wb-status');connectionState.setAttribute('role','status');keyForm.append(connectionState);
     keyForm.append(button('บันทึก Provider สำหรับภาพ',async()=>{
       if(!providerName.value.trim()||!baseUrl.value.trim())throw new Error('กรอกชื่อ connection และ API Base URL ก่อนบันทึก');
       const previous=editing?state.connections.find(c=>c.id===editing):undefined;
       if(editing===current.connectionId&&current.videoEnabled&&!videoEligible({protocol:protocol.value,baseUrl:baseUrl.value.trim()}))throw new Error('ปิดวิดีโอและบันทึก Creative Media ก่อนเปลี่ยน connection นี้เป็นรูปแบบภาพที่ไม่รองรับวิดีโอ');
+      const resolution=providerEnabled.checked?providerSize.patch():{};
       const saved=await credentials.save({...(editing?{id:editing}:{}),name:providerName.value.trim(),provider:providerType,protocol:protocol.value,baseUrl:baseUrl.value.trim(),enabled:providerEnabled.checked},previous);
       if(saved.enabled){
-        try{await api('ai/media',{...current,expectedRevision:current.revision||0,enabled:true,connectionId:saved.id,imageModel:providerModel.value.trim()||'auto',allowImageUpload:true,projectIds:[],videoEnabled:current.connectionId===saved.id&&current.videoEnabled===true&&videoEligible(saved)});}
+        try{await api('ai/media',{expectedRevision:current.revision||0,enabled:true,connectionId:saved.id,imageModel:providerModel.value.trim()||'auto',...resolution,allowImageUpload:true,projectIds:[],videoEnabled:current.connectionId===saved.id&&current.videoEnabled===true&&videoEligible(saved)});}
         catch(error){await show('providers');notice(`บันทึก Provider แล้ว แต่ยังเลือกใช้กับงานสื่อไม่ได้: ${error.message} — connection ถูกเก็บไว้แล้ว กรุณาตรวจค่าล่าสุดและเลือกอีกครั้ง`,true);return;}
         notice('บันทึก Provider สำหรับภาพแล้ว เรียกสร้างภาพจากแชตได้โดยไม่ต้องเลือกโปรเจกต์');
       }else notice('บันทึก Provider สำหรับภาพที่ปิดใช้งานไว้แล้ว เปิด connection ก่อนเลือกใช้สร้างภาพ');
@@ -638,9 +688,11 @@
     const connection=choice(f,'การเชื่อมต่อสำหรับงานสื่อ','mediaConnection',[['','เลือก connection…'],...compatible.map(c=>[c.id,`${c.name} · key ${c.credentialPresent?'พร้อม':'ต้องใส่ใหม่'}`])],current.connectionId||'');
     const imageModel=field(f,'โมเดลสร้างภาพ / ลบพื้นหลัง','mediaImageModel',current.imageModel||'auto');imageModel.placeholder='auto';
     const modelPicker=choice(f,'เลือกโมเดลภาพ','mediaModelPicker',[['auto','Auto — ให้ AI เลือกโมเดลตามงาน']],'auto');
+    const getConnection=()=>compatible.find(c=>c.id===connection.value);
+    const imageSize=vertexImageSize(f,'mediaImageSize',imageModel,getConnection,current.imageSize||defaults.imageSize||'1K');
     const modelState=el('p','เลือก connection เพื่อโหลดรายชื่อโมเดล หรือใช้ Auto / กรอก Model ID เอง','wb-status');modelState.setAttribute('role','status');f.append(modelState);
     f.append(help('Auto ให้ AI ดูรายชื่อโมเดลแล้วเลือกตามงานในแต่ละคำขอ โดยไม่เปลี่ยนค่าที่บันทึกไว้ ถ้า AI client ไม่เลือกโมเดล DODO จะใช้ค่าเริ่มต้นอัตโนมัติเดิม', 'การเลือกโมเดลสำหรับงานสื่อ'));
-    const selectedModelCacheKey=()=>{const selectedConnection=compatible.find(c=>c.id===connection.value);return selectedConnection?mediaModelCacheKey(selectedConnection):undefined;};
+    const selectedModelCacheKey=()=>{const selectedConnection=getConnection();return selectedConnection?mediaModelCacheKey(selectedConnection):undefined;};
     const refreshModels=()=>{
       const ids=mediaModelCatalog.get(selectedModelCacheKey())?.ids||[],selectedModel=imageModel.value.trim()||'auto';modelPicker.replaceChildren();
       const options=[['auto','Auto — ให้ AI เลือกโมเดลตามงาน'],...(!ids.includes(selectedModel)&&selectedModel!=='auto'?[[selectedModel,`${selectedModel} (กำหนดเอง)`]]:[]),...ids.filter(id=>id!=='auto').map(id=>[id,id])];
@@ -648,7 +700,7 @@
     };
     modelPicker.onchange=()=>{imageModel.value=modelPicker.value;};imageModel.oninput=refreshModels;
     const loadModels=async(force=false)=>{
-      const selectedConnection=compatible.find(c=>c.id===connection.value),cacheKey=selectedModelCacheKey();
+      const selectedConnection=getConnection(),cacheKey=selectedModelCacheKey();
       if(!selectedConnection||!cacheKey){refreshModels();modelState.textContent='เลือก connection เพื่อโหลดรายชื่อโมเดล หรือใช้ Auto / กรอก Model ID เอง';return;}
       modelState.textContent='กำลังโหลดรายชื่อโมเดล…';
       let pending=mediaModelRequests.get(cacheKey),cached=force?undefined:mediaModelCatalog.get(cacheKey);
@@ -656,7 +708,7 @@
         pending=api('ai/models/page',{connectionId:selectedConnection.id}).then(result=>{
           const idsFrom=models=>[...new Set(models.map(m=>String(m.id||'')).filter(Boolean))];
           const allIds=idsFrom(result.models);
-          const ids=result.source==='catalog'?idsFrom(result.models.filter(m=>m.mediaHint==='image')):allIds;
+          const ids=selectedConnection.protocol==='vertex'?idsFrom(result.models.filter(m=>m.mediaHint==='image')):allIds;
           return {connectionId:selectedConnection.id,ids,allIds,truncated:result.truncated===true,source:result.source,error:null};
         }).catch(error=>({connectionId:selectedConnection.id,ids:[],error:error.message})).then(entry=>{
           if(mediaModelCacheKey(selectedConnection)===cacheKey){
@@ -672,20 +724,20 @@
       if(selectedModelCacheKey()!==cacheKey||!s.isConnected)return;
       refreshModels();
       if(entry.error)modelState.textContent=`โหลดโมเดลลิสต์ไม่สำเร็จ: ${entry.error} — กรอก Model ID เองได้ หรือกดโหลดเพื่อลองใหม่`;
-      else if(entry.source==='catalog')modelState.textContent=`รายการแนะนำ Vertex AI ${entry.ids.length} โมเดลภาพจาก DODO การเลือกจากรายการยังไม่ยืนยันคีย์หรือสิทธิ์โมเดล เลือกโมเดลภาพ, Auto หรือพิมพ์ Model ID เองได้`;
+      else if(selectedConnection.protocol==='vertex')modelState.textContent=vertexModelsMessage(selectedConnection,entry,entry.ids.length,true)+(entry.ids.length?' เลือกโมเดลภาพ, Auto หรือพิมพ์ Model ID เองได้':' ลองเปลี่ยน Location หรือกรอก Model ID ที่รองรับเอง');
       else modelState.textContent=entry.ids.length?`พบ ${entry.ids.length} โมเดล${entry.truncated?' (รายการยังไม่ครบตามขอบเขตการโหลด)':''} เลือกโมเดลที่รองรับภาพ, Auto หรือพิมพ์เอง`:'ปลายทางไม่ส่งรายชื่อโมเดล เลือก Auto เมื่อรองรับ หรือกรอก Model ID เอง';
     };
     f.append(button('โหลดโมเดลสำหรับภาพ',()=>loadModels(true)));
     f.append(button('ทดสอบการเชื่อมต่อ (ไม่สร้างภาพ)',async()=>{
       const selectedId=connection.value;if(!selectedId)throw new Error('เลือก connection ก่อนทดสอบ');
       const checked=await api('ai/media/check',{connectionId:selectedId});
-      if(connection.value===selectedId)modelState.textContent=checked.source==='catalog'?vertexCheckMessage(checked):`ยืนยันคีย์และ metadata แล้ว ${checked.modelCount} โมเดล · ${checked.latencyMs} ms · ${new Date(checked.checkedAt).toLocaleString('th-TH')}${checked.truncated?' · รายการถูกจำกัดตามขอบเขต':''} — ไม่ได้ทดสอบสร้างภาพ วิดีโอ หรือเครดิต`;
+      if(connection.value===selectedId)modelState.textContent=getConnection()?.protocol==='vertex'?vertexCheckMessage(checked):`ยืนยันคีย์และ metadata แล้ว ${checked.modelCount} โมเดล · ${checked.latencyMs} ms · ${new Date(checked.checkedAt).toLocaleString('th-TH')}${checked.truncated?' · รายการถูกจำกัดตามขอบเขต':''} — ไม่ได้ทดสอบสร้างภาพ วิดีโอ หรือเครดิต`;
       await refreshReadiness();
     }));
     const fillPreset=()=>{
       const preset=presets.find(p=>p.id===providerPreset.value);if(!preset)return;
       editing=undefined;providerType=preset.provider;providerName.value=preset.name;protocol.value=preset.protocol;baseUrl.value=preset.baseUrl;credentials.reset();providerEnabled.checked=true;
-      providerModel.value=preset.imageModel||'auto';connectionState.textContent='กำลังสร้าง connection ใหม่ ใช้ Auto เพื่อให้ AI เลือกโมเดลตามงาน หรือระบุ Model ID เริ่มต้นเอง';
+      providerModel.value=preset.imageModel||'auto';providerSize.size.value=defaults.imageSize||'1K';providerSize.refresh();connectionState.textContent='กำลังสร้าง connection ใหม่ ใช้ Auto เพื่อให้ AI เลือกโมเดลตามงาน หรือระบุ Model ID เริ่มต้นเอง';
     };providerPreset.onchange=fillPreset;
     keyForm.append(button('สร้าง connection ใหม่',()=>{providerPreset.value='openai';fillPreset();setup.open=true;}));
     f.append(button('แก้ไข connection ที่เลือก',()=>{
@@ -693,7 +745,7 @@
       editing=selectedConnection.id;providerType=selectedConnection.provider;
       providerPreset.value=presets.find(p=>p.provider===selectedConnection.provider&&p.protocol===selectedConnection.protocol&&p.baseUrl===selectedConnection.baseUrl)?.id||'custom';
       providerName.value=selectedConnection.name;protocol.value=selectedConnection.protocol;baseUrl.value=selectedConnection.baseUrl;credentials.reset(selectedConnection);providerEnabled.checked=selectedConnection.enabled;
-      providerModel.value=imageModel.value;
+      providerModel.value=imageModel.value;providerSize.size.value=imageSize.size.value;providerSize.refresh();
       connectionState.textContent='กำลังแก้ไข connection เดิม การเปลี่ยน URL, รูปแบบ API, วิธีเก็บข้อมูลรับรอง หรือชื่อตัวแปร Env ต้องระบุข้อมูลรับรองใหม่';setup.open=true;providerName.focus();
     }));
     const video=el('fieldset');video.append(el('legend','วิดีโอแบบ compatible'));f.append(video);
@@ -703,7 +755,7 @@
     const videoState=el('p',undefined,'muted');video.append(videoState);
     const videoEligible=c=>{if(!c||!['responses','chat-completions'].includes(c.protocol))return false;try{return new URL(c.baseUrl).hostname.toLowerCase().replace(/\.$/,'')!=='api.openai.com';}catch{return false;}};
     const updateVideo=()=>{
-      const selectedConnection=compatible.find(c=>c.id===connection.value);let official=false;
+      const selectedConnection=getConnection();let official=false;
       try{official=!!selectedConnection&&new URL(selectedConnection.baseUrl).hostname.toLowerCase().replace(/\.$/,'')==='api.openai.com';}catch{/* invalid connections cannot be saved by the owner API */}
       videoEnabled.disabled=!videoEligible(selectedConnection);
       if(videoEnabled.disabled)videoEnabled.checked=false;
@@ -712,7 +764,7 @@
       else videoState.textContent=official?'connection นี้ใช้ OpenAI: สร้างภาพและลบพื้นหลังได้ แต่วิดีโอปิดให้บริการแล้ว':selectedConnection?.protocol==='gemini'?'Gemini image connection ใช้สำหรับภาพเท่านั้น ตัวเชื่อมต่อวิดีโอต้องรองรับรูปแบบ video compatible':selectedConnection?'เปิดวิดีโอเฉพาะเมื่อปลายทางรองรับรูปแบบ compatible จริง การบันทึกไม่ทดสอบหรือเรียกโมเดล':'เลือก connection ที่รองรับก่อนตั้งค่าวิดีโอ';
     };connection.onchange=()=>{updateVideo();refreshModels();void loadModels();};videoEnabled.onchange=updateVideo;updateVideo();refreshModels();void loadModels();
     f.append(button('บันทึก Creative Media',async()=>{
-      await api('ai/media',{expectedRevision:current.revision||0,enabled:!!connection.value,connectionId:connection.value||null,imageModel:imageModel.value.trim()||'auto',videoEnabled:videoEnabled.checked,videoModel:videoModel.value,allowImageUpload:true,projectIds:[]});
+      await api('ai/media',{expectedRevision:current.revision||0,enabled:!!connection.value,connectionId:connection.value||null,imageModel:imageModel.value.trim()||'auto',...imageSize.patch(),videoEnabled:videoEnabled.checked,videoModel:videoModel.value,allowImageUpload:true,projectIds:[]});
       notice('บันทึก Creative Media แล้ว โดยยังไม่ได้เรียกโมเดล');await show('providers');
     },'btn primary'));
     const history=section('ประวัติงานภาพและวิดีโอ','เจ้าของเลือกดูงาน global หรือโปรเจกต์ที่ลงทะเบียนได้ หน้าเว็บไม่ส่งคำขอสร้างภาพหรือ render ใหม่');s.append(history);
@@ -767,13 +819,13 @@
       if(vertex)card.append(button(c.vertexAuth==='service-account'?'ทดสอบ Service Account ของ Vertex':'ทดสอบ API key ของ Vertex',async()=>notice(vertexCheckMessage(await api('ai/media/check',{connectionId:c.id})))));
       const modelState=el('div',vertex||c.credentialPresent?'ยังไม่ได้โหลดรายชื่อโมเดลในรอบนี้':'ต้องใส่ API key ก่อนโหลดรายชื่อโมเดล','wb-model-state');modelState.setAttribute('role','status');modelState.setAttribute('aria-live','polite');
       card.append(button('โหลดรายชื่อโมเดล',async()=>{
-        modelState.classList.remove('error');modelState.textContent=vertex?'กำลังโหลดรายการแนะนำของ Vertex AI…':`กำลังโหลดรายชื่อโมเดลจาก ${c.name}… (credential test)`;
+        modelState.classList.remove('error');modelState.textContent=vertex?'กำลังโหลดรายชื่อโมเดล Vertex AI…':`กำลังโหลดรายชื่อโมเดลจาก ${c.name}… (credential test)`;
         try{
           const listing=await api('ai/models/page',{connectionId:c.id});
           const ids=listing.models.map(item=>String(item.id||'')).filter(Boolean);
           modelCatalog.set(c.id,{ids,source:listing.source});refreshProfileModels(c.id);modelState.replaceChildren();
           if(!ids.length){modelState.textContent=`Endpoint ของ ${c.name} ไม่ส่ง Model ID กลับมา (ทดสอบเมื่อ ${timeText()}) กรุณากรอก Model ID เองในส่วน Agent Profiles`;notice('ไม่พบ Model ID จาก endpoint',true);return;}
-          const title=el('p',listing.source==='catalog'?`รายการแนะนำ Vertex AI ${ids.length} โมเดลจาก DODO ใช้ปุ่มทดสอบเพื่อตรวจการเชื่อมต่อ`:`พบ ${ids.length} โมเดล จาก ${c.name} · credential ใช้ได้ · ${timeText()} — เลือกจากช่อง Model ID ได้ทันที`);
+          const title=el('p',vertex?vertexModelsMessage(c,listing,ids.length):`พบ ${ids.length} โมเดล จาก ${c.name} · credential ใช้ได้ · ${timeText()} — เลือกจากช่อง Model ID ได้ทันที`);
           const list=el('ul',undefined,'wb-model-list');
           for(const id of ids){
             const row=el('li');
@@ -831,7 +883,8 @@
       const ids=[...new Set([...(catalog?.ids||[]),...state.profiles.filter(p=>p.connectionId===connection.value).map(p=>p.model)])].filter(Boolean);
       modelPicker.replaceChildren(el('option','เลือกโมเดล…'));for(const id of ids){const o=el('option',id);o.value=id;modelPicker.append(o);}
       modelPickerWrap.hidden=!ids.length;
-      if(ids.length===1&&(selectFirst||!model.value)){model.value=ids[0];modelPicker.value=ids[0];modelStatus.dataset.kind='ok';modelStatus.textContent=`✓ เลือก ${ids[0]} ให้แล้ว`;}else if(ids.length){modelPicker.value=ids.includes(model.value)?model.value:'';modelStatus.dataset.kind='';modelStatus.textContent=catalog?.source==='catalog'?`มี ${ids.length} ตัวเลือกจากรายการแนะนำ Vertex AI และโมเดลที่เคยบันทึก เลือกจากรายการหรือพิมพ์ Model ID เอง`:`พบ ${ids.length} โมเดล เลือกจากรายการหรือพิมพ์ Model ID เอง`;}else{modelStatus.dataset.kind='';modelStatus.textContent='ยังไม่มีรายชื่อโมเดล กดโหลดหรือกรอก Model ID เอง';}
+      if(ids.length===1&&(selectFirst||!model.value)){model.value=ids[0];modelPicker.value=ids[0];modelStatus.dataset.kind='ok';modelStatus.textContent=`✓ เลือก ${ids[0]} ให้แล้ว`;}else if(ids.length){modelPicker.value=ids.includes(model.value)?model.value:'';modelStatus.dataset.kind='';modelStatus.textContent=`พบ ${ids.length} โมเดล เลือกจากรายการหรือพิมพ์ Model ID เอง`;}else{modelStatus.dataset.kind='';modelStatus.textContent='ยังไม่มีรายชื่อโมเดล กดโหลดหรือกรอก Model ID เอง';}
+      if(catalog?.source==='catalog')modelStatus.textContent+=' · ใช้รายการสำรองของ DODO สำหรับ Vertex AI และโมเดลที่เคยบันทึก';
     }
     refreshProfileModels=(connectionId)=>{if(connection.value===connectionId)updateModelChoices(true);};
     connection.onchange=()=>{model.value='';updateModelChoices(false);};
